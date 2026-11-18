@@ -44,6 +44,8 @@ with any behaviour change.
   colour, menu events, wheel). No Tk import.
 - `queryminder/macos.py` — Objective-C runtime calls via ctypes (screens, Spaces, Dock icon).
 - `queryminder/picker.py` — file dialog (choose/create backing file);
+  `queryminder/datepicker.py` — inline calendar for *Pick date…* (keep its date
+  helpers pure and unit tested);
   `queryminder/ui.py` — Tkinter `App`; `queryminder/skins.py` — skins as data
   (add a skin = append to `SKINS`; optional header animations = `ANIMATIONS[mascot]`); `queryminder/settings.py` —
   `settings.json` (`%APPDATA%\queryminder\`, or `~/Library/Application Support/queryminder/` on macOS; `APPDATA` overrides it everywhere); `queryminder/monitors.py` — monitor

@@ -105,9 +105,19 @@ Reopening an item from Done strips the date.
     other section; a schedule marker is removed. A move is a plain move (no
     duplicate check, nothing is ever merged or deleted).
 12. **Schedule ("Snooze until…")**: submenu with *Tomorrow*, the next six
-    days (e.g. *Sun 25*), *In 2 weeks*, and *Pick date…* (inline field that
-    accepts `2026-10-28`, `10-28`, `fri`/`friday`, `+3`, `today`, `tomorrow`;
-    a weekday means its next occurrence after today).
+    days (e.g. *Sun 25*), *In 2 weeks*, and *Pick date…*: a month calendar
+    (weeks start on Sunday) opens inside the card, below the Today items or
+    the Rest list, titled with the item. Clicking a day picks it. Past days
+    are greyed and can't be picked; today is bold, the item's current
+    schedule is underlined, and the selected day (initially that schedule, or
+    tomorrow) is highlighted. ‹ › change month. Keyboard: ↑/↓ a week, ←/→ a
+    day (while the type field is empty), PgUp/PgDn a month, Enter picks the
+    selected day, Esc (or ×, or clicking elsewhere) cancels. Its *or type*
+    field still accepts
+    `2026-10-28`, `10-28`, `fri`/`friday`, `+3`, `today`, `tomorrow` (a
+    weekday means its next occurrence after today): a recognised date is
+    selected as you type and Enter picks it. If the taller card would run off
+    the screen it moves up while the calendar is open and moves back after.
 
     | Action | On | Result |
     |---|---|---|
@@ -133,7 +143,7 @@ Reopening an item from Done strips the date.
 14. **Delete ▸ Delete "…"**: the confirmation is the submenu entry. Removes
     the item with its sub-items (and marker). Not offered for done rows.
 
-15. **Animated header mascot** (optional, per skin; Dalek and Domo-kun). Now
+15. **Animated header mascot** (optional, per skin; Dalek, Domo-kun and TARDIS). Now
     and then (random pause, Dalek 25–90 s) the header mascot plays a randomly
     picked animation (weighted, never the same one twice in a row), some of
     them a random number of times. Clicking the mascot plays one right away
@@ -146,6 +156,12 @@ Reopening an item from Done strips the date.
     Domo-kun (title `CUCUUUUU!!!`): *look* (blinks, looks left/right),
     *chomp* (NOM NOM NOM!), *cucuuu* (mouth wide open, shaking, the title
     stretches to `CUCUUUUUUUUU!!!`), *waddle*.
+    TARDIS: *beacon* (roof lamp flashing, windows lit), *vworp*
+    (dematerialises in pulses with the lamp flashing, `VWORP VWORP…`, and
+    rematerialises), *hop* (vanishes and reappears a little to the right,
+    then back), *door* (the door swings open on the glowing console room,
+    `*creak*`, and someone peeks out, `DOCTOR WHO?`), *drift* (spins through
+    the vortex, `ALLONS-Y!`).
 
 ### Small extras included
 

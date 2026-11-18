@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from . import compat, macos, model, monitors, picker, settings as settings_mod
+from .datepicker import DatePicker
 from .model import REST, TODAY, Completion, TodoError, TodoItem
 from .skins import ANIMATIONS, MASCOTS, SKINS, Frame, Skin, get_skin
 from .store import Snapshot, TodoFile
@@ -32,7 +33,7 @@ TOPMOST_EVERY = 5  # polls
 COMPLETE_DELAY_MS = 450  # strike-through animation before the item moves
 PLACEHOLDER = "add item…"
 REST_MAX_H = 200  # px before the Rest list scrolls
-DATE_HINT = "date: fri · +3 · 10-28 · 2026-10-28 — Enter / Esc"
+DATE_HINT = "pick a day · Enter / Esc"
 
 
 @dataclass(frozen=True)
@@ -85,7 +86,7 @@ class App:
         self.rest: list[TodoItem] = []  # open items in ## Rest
         self.has_rest = False
         self.rest_open = bool(settings.get("rest_open", False))
-        # True while an inline field (Edit… / Pick date…) is open: rendering is deferred
+        # True while an inline field (Edit…) or the date picker (Pick date…) is open: rendering is deferred
         # so the 1 s poll can't destroy it, and item clicks are ignored.
         self.editing = False
         self._row_widgets: dict[tuple[str, str], tuple[tk.Frame, tk.Label]] = {}
@@ -1077,17 +1078,45 @@ class App:
         self.inline_field(item, item.text, submit, "edit: Enter saves · Esc cancels")
 
     def pick_date(self, item: TodoItem) -> None:
-        def submit(value: str) -> bool:
-            if not value.strip():
-                return True
-            when = model.parse_when(value, dt.date.today())
-            if when is None:
-                self.set_status(f"? {DATE_HINT}", error=True)
-                return False  # keep the field open
-            self.snooze(item, when)
-            return True
+        """*Pick date…*: a calendar below the item's list (Today items or the Rest list).
+        Rendering is deferred while it is open, like the inline edit field."""
+        if self.editing or (item.section, item.text) not in self._row_widgets:
+            return
+        sk, today = self.skin, dt.date.today()
+        self.editing = True
+        before = (self.root.winfo_x(), self.root.winfo_y())
 
-        self.inline_field(item, "", submit, DATE_HINT)
+        def close(when: dt.date | None) -> None:
+            if cal.winfo_exists():
+                cal.destroy()
+            if self.outer is None or not self.card.winfo_exists():
+                return  # rebuilt (skin change) while open
+            self.editing = False
+            self.rendered = None
+            self.render()
+            if moved:  # put the card back where it was before making room for the picker
+                self.root.geometry(f"+{before[0]}+{before[1]}")
+                self.ensure_on_screen(full=False)
+                self.save_settings()
+            if when is None:
+                self.idle_status()
+            else:
+                self.snooze(item, when)
+
+        cal = DatePicker(
+            self.card, skin=sk, fonts={"item": self.f_item, "small": self.f_small, "tiny": self.f_tiny},
+            px=self.px, title=f"SNOOZE · {_clip(item.text, 28)}", today=today,
+            selected=item.scheduled if item.scheduled and item.scheduled > today else today + dt.timedelta(days=1),
+            marked=item.scheduled, on_pick=close, on_cancel=lambda: close(None),
+            on_error=lambda msg: self.set_status(msg, error=True),
+        )
+        anchor = self.items_frame if item.section == TODAY else self.rest_frame
+        cal.pack(fill="x", padx=self.px(12), pady=(self.px(2), self.px(6)), after=anchor)
+        self.set_status(DATE_HINT, sticky=True)
+        self.ensure_on_screen(full=True)  # the card grew: keep the picker visible
+        moved = (self.root.winfo_x(), self.root.winfo_y()) != before
+        self.root.focus_force()
+        cal.focus()
 
     def inline_field(self, item: TodoItem, initial: str, submit: Callable[[str], bool], hint: str) -> None:
         """Replace the item's label by an Entry. ``submit`` returns False to keep it open."""

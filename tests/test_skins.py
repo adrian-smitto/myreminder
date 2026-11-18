@@ -30,6 +30,15 @@ class SkinDataTests(unittest.TestCase):
     def test_dalek_has_several_animations(self):
         self.assertGreaterEqual(len(ANIMATIONS["dalek"]), 3)
 
+    def test_tardis_has_several_animations(self):
+        self.assertGreaterEqual(len(ANIMATIONS["tardis"]), 3)
+
+    def test_frames_of_an_animation_share_a_width(self):
+        for key, anims in ANIMATIONS.items():
+            for a in anims:
+                widths = {len(r) for f in a.frames for r in f.rows}
+                self.assertEqual(len(widths), 1, (key, a.name, widths))
+
 
 if __name__ == "__main__":
     unittest.main()

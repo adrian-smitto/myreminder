@@ -27,6 +27,7 @@ queryminder/
   store.py      file I/O: encoding/BOM/CRLF preservation, atomic write, retry, signature
   settings.py   settings.json (%APPDATA% / ~/Library/Application Support) + todo-file path resolution
   picker.py     file dialog to choose / create the backing file (first run, Change backing file…)
+  datepicker.py inline month calendar for Pick date… (Tk frame) + PURE date helpers
   monitors.py   monitor work areas (Win32 EnumDisplayMonitors / NSScreen) + PURE placement logic
   skins.py      skin definitions (pure data) + pixel-art mascots
   ui.py         Tkinter App: window, rendering, polling, actions, context menu
@@ -36,12 +37,13 @@ tests/
   test_monitors.py placement logic (fit / is_reachable / cocoa_rect)
   test_compat.py OS helpers: wheel units, single instance, settings path, open file
   test_skins.py skin / animation data integrity
+  test_datepicker.py calendar date helpers (month grid, month / selection moves)
 start-queryminder.cmd, start-queryminder.command
 docs/SCOPE.md, docs/ARCHITECTURE.md
 ```
 
-Dependency direction: `ui → model, store, skins, settings, monitors`. `model` depends on
-nothing; keep it that way.
+Dependency direction: `ui → model, store, skins, settings, monitors, datepicker`;
+`datepicker → model` (`parse_when`). `model` depends on nothing; keep it that way.
 
 ## Data model (`model.py`)
 
@@ -85,7 +87,7 @@ nothing; keep it that way.
     items with date ≤ today, in order, to the top of Today, markers stripped.
   - `rename_item(text, section, old, new)` — first line only; bullet, mark,
     marker and children kept. `delete_item(text, section, item_text)`.
-  - `parse_when(s, today) -> date | None` — the *Pick date…* syntax.
+  - `parse_when(s, today) -> date | None` — the typed syntax of the *Pick date…* calendar.
   - `touch_updated(text, iso_date)` — update frontmatter `updated:` if present.
 - Insertion "at the top" means before the section's first top-level item (so
   intro paragraphs such as the note under `## Done` stay above the list). In an
@@ -134,7 +136,7 @@ nothing; keep it that way.
 - Re-rendering of the items list happens only when `(items, done_rows,
   rest, rest_open, error, date)` changes, so polling doesn't flicker and the
   add-item field keeps its text. While an inline field is open (`editing`:
-  Edit… / Pick date…) rendering is deferred entirely and item clicks are
+  Edit…, or the Pick date… calendar) rendering is deferred entirely and item clicks are
   ignored, so the 1 s poll can't destroy the field.
 - **Rest** is a second list below Today's items, behind a `REST (n) ▸` toggle
   (`rest_open` in settings). Its rows live in a canvas-based scroll area
@@ -144,6 +146,17 @@ nothing; keep it that way.
 - **Item menu**: each row binds `<Button-3>` and returns `"break"`, so the
   global `bind_all` handler doesn't fire twice; `show_menu(event, row)` puts the
   item actions above the regular entries. Delete's confirmation is a submenu.
+- **Pick date…**: `pick_date(item)` packs a `datepicker.DatePicker` into the
+  card after `items_frame` (Today item) or `rest_frame` (Rest item, so it isn't
+  clipped by the Rest scroll area) and sets `editing`. The picker is skinned
+  from the current skin and fonts. It redraws its fixed 6×7 grid of labels in
+  place and calls back exactly once: `on_pick(date)` → `snooze()`, or
+  `on_cancel()`. Its entry has keyboard focus, and losing focus cancels it like
+  the inline edit field. If `ensure_on_screen(full=True)` had to move the
+  taller card, the old position is restored on close. A skin change while it is
+  open destroys it with the card (`build()` resets `editing`). Pure helpers:
+  `month_weeks` (always 6 weeks, `FIRST_WEEKDAY = SUNDAY`), `shift_month`,
+  `move_selection` (clamped, never before today).
 - **Housekeeping on every write**: `edit(fn)` applies
   `touch_updated(promote_due(fn(text)))`. `load()` additionally performs an
   empty edit when `due_items()` is non-empty, so due items move at start-up,
@@ -235,6 +248,11 @@ The Star Trek (LCARS) skin: black card, orange/peach/lilac TNG computer
 palette, condensed font (Bahnschrift SemiCondensed), LCARS colour bars as
 separators, a Starfleet delta mascot, "CAPTAIN'S LOG" / "STARDATE …" headings
 and a "MAKE IT SO" stamp.
+
+The TARDIS skin's animations are built in `_tardis_animations()`: `fade(level)`
+dithers the box away (faded palette + checkerboard holes) for *vworp* / *hop*,
+`paint()` opens the door, and a ¾ view plus its mirror image make the *drift*
+spin. Its frames are 15 px wide (open door, hop and drift offsets).
 
 The Domo-kun skin: brown fur card, red/white teeth separators, pixel Domo,
 "NOM!" stamp. The French bulldog skin: fawn/cream card, paw-print separators
