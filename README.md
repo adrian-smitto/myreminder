@@ -16,7 +16,7 @@ with the three sections); right-click → *Change backing file…* switches late
 - **Click an item** → done (moved to `## Done`, stays visible struck-through today). Click it again to undo.
 - **`+ add item…`** at the bottom → type, Enter. If it already exists in Rest/Done it is moved back instead of duplicated.
 - **`REST (n) ▸`** → show/hide the Rest list (click a Rest item to complete it).
-- **Right-click an item** → Move to Rest/Today, Snooze until… (adds `⏳ YYYY-MM-DD`; on that day it moves to Today by itself), Edit…, Delete.
+- **Right-click an item** → Move to Rest/Today, Snooze until… (a day of the coming week, or *Pick date…* for a calendar; adds `⏳ YYYY-MM-DD`; on that day it moves to Today by itself), Edit…, Delete.
 - **Top-right tab** or **double-click the header** → shrink to a tile; click the tile to restore. **Drag** the header to move.
 - **Right-click** → Undo done, Skins (incl. Dalek), Reload, Open file, Change backing file…, Clean done items (visual only), Exit.
 - **Drag an item** up/down to re-order it (click without dragging = done).

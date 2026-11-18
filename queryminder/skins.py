@@ -300,7 +300,23 @@ MASCOTS: dict[str, tuple[list[str], dict[str, str]]] = {
             ".BbbBBBbbB.",
             "BBBBBBBBBBB",
         ],
-        {"L": "#fff7b0", "B": "#1d4f9c", "K": "#0a0a0a", "W": "#e8f0ff", "b": "#163d7a"},
+        {
+            "L": "#fff7b0",
+            "B": "#1d4f9c",
+            "K": "#0a0a0a",
+            "W": "#e8f0ff",
+            "b": "#163d7a",
+            # only used by animation frames
+            "l": "#56688a",  # lamp off
+            "y": "#ffd76a",  # windows lit from inside
+            "Y": "#ffe9a8",  # open doorway: the console room glow
+            "d": "#0b2a57",  # door swung open
+            "S": "#0a1a33",  # someone in the doorway
+            "c": "#174686",  # faded (de/materialising) B / W / K / b
+            "v": "#7b95bb",
+            "k": "#0c2241",
+            "n": "#12407d",
+        },
     ),
 }
 
@@ -441,7 +457,105 @@ def _domo_animations() -> tuple[Animation, ...]:
     return (look, chomp, cucu, waddle)
 
 
+def _tardis_animations() -> tuple[Animation, ...]:
+    base = MASCOTS["tardis"][0]
+    w = 15  # 11 px box + room for the open door, the drift and the hop
+
+    def at(rows, dx: int = 0) -> tuple[str, ...]:
+        return _shift(_rows(rows, w), dx)
+
+    def paint(rows, cells: dict[tuple[int, int], str]) -> list[str]:
+        out = [list(r) for r in rows]
+        for (x, y), ch in cells.items():
+            out[y][x] = ch
+        return ["".join(r) for r in out]
+
+    def lamp(rows, on: bool) -> list[str]:
+        return [r.replace("L", "L" if on else "l") for r in rows]
+
+    fade_map = str.maketrans("BWKb", "cvkn")
+
+    def fade(level: int, on: bool = True, dx: int = 0) -> tuple[str, ...]:
+        """0 = solid ... 4 = gone (only the lamp, when on). Dithered holes in between."""
+        rows = [list(r.translate(fade_map) if level else r) for r in base]
+        for y, row in enumerate(rows):
+            for x, ch in enumerate(row):
+                if ch == "L":
+                    row[x] = "L" if on else ("l" if level < 3 else ".")
+                elif level == 2 and (x + y) % 2:
+                    row[x] = "."
+                elif level == 3 and (x + y) % 4:
+                    row[x] = "."
+                elif level >= 4:
+                    row[x] = "."
+        return at(["".join(r) for r in rows], dx)
+
+    B = at(base)
+    dark = at(lamp(base, False))
+    lit = paint(base, {(x, y): "y" for y in (5, 6) for x in (2, 3, 7, 8)})
+    # Right door (cols 6-8, rows 5-12) swings out on its hinge at col 9.
+    room = {(x, y): "Y" for y in range(5, 13) for x in (6, 7, 8)}
+    ajar = at(paint(base, {**room, **{(8, y): "d" for y in range(5, 13)}}))
+    open_ = at(paint(base, {**room, **{(10, y): "d" for y in range(5, 13)}}))
+    figure = {(7, 7): "S", **{(x, y): "S" for y in range(8, 12) for x in (6, 7, 8)}, (6, 12): "S", (8, 12): "S"}
+    visitor = at(paint(base, {**room, **figure, **{(10, y): "d" for y in range(5, 13)}}))
+
+    # Spinning: a 3/4 view (front face + darker side face) and its mirror image.
+    three_quarter = [
+        ".....L.....",
+        "....BBB....",
+        ".BBBBBBBdd.",
+        ".BKKKKKBdd.",
+        ".BBBBBBBdd.",
+        ".BWWBWWBdv.",
+        ".BWWBWWBdv.",
+        ".BBBBBBBdd.",
+        ".BbbBbbBdd.",
+        ".BbbBbbBdd.",
+        ".BBBBBBBdd.",
+        ".BbbBbbBdd.",
+        ".BbbBbbBdd.",
+        "BBBBBBBBBdd",
+    ]
+    spin = (base, three_quarter, [r[::-1] for r in three_quarter])
+
+    # Each animation runs roughly 3-6 s.
+    beacon = Animation("beacon", (
+        Frame(at(lit), 350), Frame(at(lamp(lit, False)), 350),
+    ), repeat=(4, 6))
+    vworp = Animation("vworp", tuple(
+        Frame(fade(level, on=i % 2 == 0), 230, "VWORP" + " VWORP" * (i // 3))
+        for i, level in enumerate((0, 1, 2, 1, 2, 3, 2, 3, 4))
+    ) + (Frame(fade(4, on=False), 800, "..."),) + tuple(
+        Frame(fade(level, on=i % 2 == 0), 230, "VWORP" + " VWORP" * (i // 3))
+        for i, level in enumerate((4, 3, 2, 3, 2, 1, 2, 1, 0))
+    ) + (Frame(B, 500),), weight=1.3)
+    def jump(src: int, dst: int) -> tuple[Frame, ...]:
+        """Fade out at x offset ``src``, fade back in at ``dst``."""
+        return tuple(
+            Frame(fade(level, on=i % 2 == 0, dx=dx), 200, "VWORP")
+            for dx, levels in ((src, (1, 2, 3, 4)), (dst, (3, 2, 1, 0)))
+            for i, level in enumerate(levels)
+        )
+
+    hop = Animation("hop", jump(0, 4) + (Frame(at(base, 4), 1200),) + jump(4, 0) + (Frame(B, 400),))
+    door = Animation("door", (
+        Frame(B, 300), Frame(ajar, 180), Frame(open_, 1300, "*creak*"),
+        Frame(visitor, 1400, "DOCTOR WHO?"), Frame(open_, 400, "*creak*"),
+        Frame(ajar, 180), Frame(B, 500),
+    ))
+    # Tumbling through the vortex: spins while drifting right and back, then slows down.
+    path = (0, 1, 1, 2, 2, 3, 3, 4, 4, 4, 3, 3, 2, 2, 1, 1, 0, 0)
+    drift = Animation("drift", tuple(
+        Frame(at(lamp(spin[i % 3], i % 2 == 0), dx), 170, "ALLONS-Y!") for i, dx in enumerate(path)
+    ) + tuple(
+        Frame(at(spin[i % 3]), ms, "ALLONS-Y!") for i, ms in enumerate((260, 360, 480), start=1)
+    ) + (Frame(dark, 200), Frame(B, 400)))
+    return (beacon, vworp, hop, door, drift)
+
+
 ANIMATIONS: dict[str, tuple[Animation, ...]] = {
     "dalek": _dalek_animations(),
     "domo": _domo_animations(),
+    "tardis": _tardis_animations(),
 }
