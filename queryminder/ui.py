@@ -26,12 +26,15 @@ from .datepicker import DatePicker
 from .model import REST, TODAY, Completion, TodoError, TodoItem
 from .skins import ANIMATIONS, MASCOTS, SKINS, Frame, Skin, get_skin
 from .store import Snapshot, TodoFile
+from .worker import Worker
 
 TRANSPARENT = compat.TRANSPARENT  # root background: see-through
 POLL_MS = 1000
 TOPMOST_EVERY = 5  # polls
 COMPLETE_DELAY_MS = 450  # strike-through animation before the item moves
-PLACEHOLDER = "add item…"
+PLACEHOLDER = "add item…  e.g. exercise by 11am"
+FLASH_MS = 600  # overdue flashing: colour swap interval (keep well under 3 flashes per second)
+OFFLINE_AFTER = 4.0  # s without an answer from the file's disk / NAS
 REST_MAX_H = 200  # px before the Rest list scrolls
 DATE_HINT = "pick a day · Enter / Esc"
 
@@ -67,6 +70,20 @@ def _short_date(d: dt.date) -> str:
     return label if (d.year, d.month) == (today.year, today.month) else f"{label} {d:%b}"
 
 
+class _Missing(OSError):
+    """The to-do file is gone although its folder can be reached."""
+
+
+def _check(file: TodoFile):
+    """Poll job (worker thread): the file's signature, or why there is none."""
+    sig = file.signature()
+    if sig is None:
+        if file.path.parent.is_dir():
+            raise _Missing(str(file.path))
+        raise OSError(f"can't reach {file.path.parent}")
+    return sig
+
+
 def _clip(text: str, n: int = 30) -> str:
     return text if len(text) <= n else text[: n - 1] + "…"
 
@@ -93,7 +110,12 @@ class App:
         self._promoted: list[str] = []
         self.error: str | None = None
         self.last_sig = None
-        self.hidden_done: set[str] = set()  # ticked-in-Today rows hidden by "Clean done items" (session only)
+        self.loaded = False  # the file was read at least once (keep showing it while offline)
+        self.offline = False
+        self.worker = Worker()
+        self._flash_saved: list[tuple[tk.Widget, str, str, str]] | None = None  # (widget, option, normal, flashed)
+        self._last_daily: tuple[str, dt.date] | None = None  # latest daily tick, for Undo
+        self.hidden_done: set[str] = self._load_hidden()  # done rows hidden today by "Clean done items"
         self.done_log: list[Completion] = self._load_done_log()  # completions made today
         self.minimized = bool(settings.get("minimized", False))
         self.busy = False
@@ -135,9 +157,10 @@ class App:
 
         # Restore the saved position; ensure_on_screen() below validates it against the
         # monitors that exist *now* (e.g. a second monitor that has been unplugged).
-        x, y = settings.get("x"), settings.get("y")
-        saved = (x, y) if isinstance(x, int) and isinstance(y, int) else None
-        start = saved or monitors.default_position(self.width, self.current_monitors())
+        # Every monitor arrangement keeps its own position; a new one starts from the latest.
+        mons = self.current_monitors()
+        self._layout_key = monitors.layout_key(mons)
+        start = self.saved_position(self._layout_key) or monitors.default_position(self.width, mons)
         if compat.IS_MAC:  # Aqua places a new window when idle, overwriting a position set before that
             root.update_idletasks()
         root.geometry(f"+{start[0]}+{start[1]}")
@@ -153,6 +176,8 @@ class App:
             except (OSError, AttributeError, ValueError):
                 pass  # the card still works, just with a Dock icon and on one Space
         root.after(POLL_MS, self.poll)
+        root.after(FLASH_MS, self.flash)
+        self.drain()
 
     # ------------------------------------------------------------------ helpers
 
@@ -198,7 +223,41 @@ class App:
         if (nx, ny) != (x, y):
             self.root.geometry(f"+{nx}+{ny}")
             self.root.update_idletasks()
-            self.save_settings()
+
+    def saved_position(self, key: str) -> tuple[int, int] | None:
+        """Where the user left the card on this monitor arrangement, else the latest position."""
+        table = self.settings.get("positions")
+        for pos in ((table or {}).get(key) if isinstance(table, dict) else None,
+                    [self.settings.get("x"), self.settings.get("y")]):
+            if isinstance(pos, list) and len(pos) == 2 and all(isinstance(v, int) for v in pos):
+                return pos[0], pos[1]
+        return None
+
+    def remember_position(self) -> None:
+        """Only called when the user placed the card, never for an automatic rescue: that way
+        it returns to its spot when an unplugged monitor comes back."""
+        self.root.update_idletasks()
+        x, y = self.root.winfo_x(), self.root.winfo_y()
+        key = monitors.layout_key(self.current_monitors())
+        table = self.settings.get("positions")
+        table = dict(table) if isinstance(table, dict) else {}
+        table.pop(key, None)
+        table[key] = [x, y]
+        self.settings.update(x=x, y=y, positions=dict(list(table.items())[-12:]))
+
+    def follow_monitors(self) -> None:
+        """Monitors changed (dock, undock, resolution): go to this arrangement's position."""
+        if self._drag or self._menu_open or self.editing:
+            return
+        key = monitors.layout_key(self.current_monitors())
+        if key == self._layout_key:
+            self.ensure_on_screen(full=False)
+            return
+        self._layout_key = key
+        pos = self.saved_position(key)
+        if pos:
+            self.root.geometry(f"+{pos[0]}+{pos[1]}")
+        self.ensure_on_screen(full=True)
 
     def font(self, size: int, bold: bool = False, overstrike: bool = False) -> tkfont.Font:
         families = set(tkfont.families(self.root))
@@ -229,6 +288,7 @@ class App:
 
     def build(self) -> None:
         """(Re)build every widget for the current skin."""
+        self._flash_saved = None
         if self.outer is not None:
             self.outer.destroy()
         self._anim_gen += 1  # orphan any running animation of the old widgets
@@ -570,6 +630,7 @@ class App:
             if drag is None:  # the press opened the menu instead (control-click)
                 return
             if drag["moved"]:
+                self.remember_position()
                 self.save_settings()
             elif on_click:
                 on_click()
@@ -588,7 +649,7 @@ class App:
             return
         key = (
             tuple(self.items), tuple(self.done_rows), tuple(self.rest), self.has_rest, self.rest_open,
-            self.error, self._date,
+            self.error, self._date, self._timed_state(),
         )
         if key == self.rendered:
             return
@@ -604,7 +665,9 @@ class App:
             self.title_lbl.configure(text=self.fmt(sk.title))
 
         today_done = [r for r in self.done_rows if r.item.section != REST]
-        n, d = len(self.items), len(today_done)
+        now = dt.datetime.now()
+        upcoming = [i for i in self.items if i.timed and i.timed.upcoming(now)]
+        n, d = len(self.items) - len(upcoming), len(today_done)
         self.section_lbl.configure(
             text=f"{self.fmt(sk.section)}  ({d}/{n + d})" if not self.error else "⚠ PROBLEM"
         )
@@ -704,6 +767,21 @@ class App:
         self.draw_box(box, size, checked=done)
         wrap = self.width - self.px(52)
         extra: list[tk.Widget] = []
+        upcoming = False
+        if item.timed is not None:
+            now = dt.datetime.now()
+            due, late = item.timed.due or now.date(), item.timed.overdue(now) and not done
+            upcoming = item.timed.upcoming(now) and not done
+            text = f"{'LATE ' if late else 'by '}{model.short_time(item.timed.time)}"
+            if not done and due != now.date():
+                text = f"{_short_date(due)} {text}"
+            badge = tk.Label(
+                row, text=text, bg=sk.paper, fg=sk.muted if done or upcoming else sk.accent,
+                font=self.f_small if late else self.f_tiny, cursor="hand2",
+            )
+            badge.pack(side="right", anchor="n", pady=(self.px(2), 0), padx=(self.px(4), 0))
+            wrap -= badge.winfo_reqwidth() + self.px(6)
+            extra.append(badge)
         if item.scheduled is not None:
             badge = tk.Label(
                 row, text=f"\u23f3 {_short_date(item.scheduled)}", bg=sk.paper, fg=sk.accent,
@@ -714,15 +792,16 @@ class App:
             extra.append(badge)
         body = tk.Frame(row, bg=sk.paper, cursor="hand2")
         body.pack(side="left", fill="x", expand=True)
-        base_fg = sk.muted if done or rest else sk.ink
+        base_fg = sk.muted if done or rest or upcoming else sk.ink
         lbl = tk.Label(
-            body, text=item.text, bg=sk.paper, fg=base_fg, font=self.f_item_done if done else self.f_item,
+            body, text=item.timed.label if item.timed else item.text, bg=sk.paper, fg=base_fg, font=self.f_item_done if done else self.f_item,
             wraplength=wrap, justify="left", anchor="w", cursor="hand2",
         )
         lbl.pack(fill="x")
         if not done:
             self._row_widgets.setdefault((item.section, item.text), (body, lbl))
-            self._pending_rows.setdefault(item.section, []).append(row)
+            if item.timed is None:  # timed items are sorted by deadline, not by hand
+                self._pending_rows.setdefault(item.section, []).append(row)
         widgets = [row, box, body, lbl, *extra]
         for child in item.children:
             m = model.ITEM_RE.match(child)
@@ -810,37 +889,91 @@ class App:
             self._status_job = self.root.after(3000, self.idle_status)
 
     def idle_status(self) -> None:
-        self._status_job = None
         self.set_status(f"synced {dt.datetime.now():%H:%M} · {self.file.path.name}", sticky=True)
 
     # ------------------------------------------------------------------ data
 
+    # All file access runs on self.worker; results come back through drain() on the Tk thread.
+
+    def drain(self) -> None:
+        self.worker.drain()
+        if self.worker.waiting() > OFFLINE_AFTER:
+            self.set_offline()
+        self.root.after(40, self.drain)
+
+    def set_offline(self) -> None:
+        """The disk / NAS doesn't answer: keep the last known list (and keep flashing)."""
+        if not self.offline:
+            self.offline = True
+            self.set_status("offline · can't reach the file, retrying", error=True)
+        if not self.loaded:
+            self.error = f"Can't reach the file yet, retrying:\n{self.file.path}"
+            self.render()
+
+    def set_online(self) -> None:
+        if self.offline:
+            self.offline = False
+            self.idle_status()
+
     def load(self, quiet: bool = False) -> None:
-        try:
-            snap = self.file.read()
+        file = self.file
+
+        def done(snap: Snapshot | None, error: BaseException | None) -> None:
+            if file is not self.file:
+                return  # another file was chosen meanwhile
+            if error is not None:
+                self.read_failed(error)
+                return
+            self.set_online()
             self.apply(snap)
             if not quiet:
                 self.idle_status()
-            if not self.busy and model.due_items(snap.text, dt.date.today()):
-                self.edit(lambda text: text)  # edit() promotes due Rest items
-        except FileNotFoundError:
-            self.last_sig = None
-            self.items, self.error = [], f"File not found:\n{self.file.path}"
+            now = dt.datetime.now()
+            if not self.busy and (
+                model.due_items(snap.text, now.date()) or model.settle_timed(snap.text, now) != snap.text
+            ):
+                self.edit(lambda text: text)  # edit() promotes due Rest items and tidies timed ones
+
+        self.worker.submit(file.read, done)
+
+    def read_failed(self, error: BaseException) -> None:
+        self.last_sig = None
+        if isinstance(error, _Missing):  # the folder is there, the file is not
+            self.set_online()
+            self.loaded = False
+            self.items, self.done_rows, self.rest = [], [], []
+            self.error = f"File not found:\n{self.file.path}"
             self.render()
-        except (OSError, UnicodeDecodeError) as e:
-            self.set_status(f"read failed: {e}", error=True)
+        elif isinstance(error, OSError):
+            self.set_offline()
+        else:
+            self.set_status(f"read failed: {error}", error=True)
 
     def apply(self, snap: Snapshot) -> None:
         self.last_sig = snap.signature
+        self.loaded = True
+        now = dt.datetime.now()
         try:
             today = model.today_items(snap.text)
-            self.items, self.error = [i for i in today if not i.done], None
-            # Done today = what we moved to Done today (still there) + items ticked in place in Today.
+            finished = [i for i in today if i.done or (i.timed and i.timed.done_today(now))]
+            pending = [i for i in today if i not in finished]
+            # Overdue and next deadlines first, then the rest in file order.
+            timed = [i for i in pending if i.timed]
+            timed.sort(key=lambda i: (i.timed.due or now.date(), i.timed.time))
+            later = [i for i in timed if i.timed.upcoming(now)]
+            self.items = [i for i in timed if i not in later] + [i for i in pending if not i.timed] + later
+            self.error = None
+            # Done today = what we moved to Done today (still there), what other devices moved
+            # there today, and items ticked in place in Today.
+            log = [c for c in self.done_log if model.completion_in_done(snap.text, c)]
+            ours = {c.done_block for c in log}
+            log += [c for c in model.done_on(snap.text, now.date()) if c.done_block not in ours]
             self.done_rows = [
-                DoneRow(TodoItem(c.text, True, c.done_block[1:], section=c.section), c)
-                for c in self.done_log
-                if model.completion_in_done(snap.text, c)
-            ] + [DoneRow(i, None) for i in today if i.done and i.text not in self.hidden_done]
+                DoneRow(
+                    TodoItem(c.text, True, c.done_block[1:], section=c.section, timed=model.parse_timed(c.text)), c
+                )
+                for c in log if c.text not in self.hidden_done
+            ] + [DoneRow(i, None) for i in finished if i.text not in self.hidden_done]
             self.rest = model.rest_items(snap.text)
             self.has_rest = model.has_section(snap.text, REST)
         except TodoError as e:
@@ -852,47 +985,135 @@ class App:
             self._poll_count += 1
             if self._poll_count % TOPMOST_EVERY == 0 and not self._menu_open:
                 self.root.attributes("-topmost", True)
-                self.ensure_on_screen(full=False)  # monitor unplugged / resolution changed
+                self.follow_monitors()  # monitor unplugged / came back / resolution changed
             if _today_iso() != self._date:  # new day: yesterday's done items stop showing
                 self._date = _today_iso()
                 self.done_log = []
                 self.hidden_done.clear()
+                self._last_daily = None
                 self.save_settings()
-                self.load(quiet=True)
-            if not self.busy and self.file.signature() != self.last_sig:
-                self.load()
+                self.last_sig = None
+            self.render()  # a deadline may have passed
+            if not self.busy and not self.worker.pending:
+                file = self.file
+                self.worker.submit(lambda: _check(file), lambda sig, err: self.polled(file, sig, err))
         finally:
             self.root.after(POLL_MS, self.poll)
 
-    def edit(self, fn: Callable[[str], str]) -> bool:
-        """Apply ``fn`` to the freshest file text and write it. Returns success.
+    def polled(self, file: TodoFile, sig, error: BaseException | None) -> None:
+        if file is not self.file:
+            return
+        if error is not None:
+            self.read_failed(error)
+        elif sig != self.last_sig:
+            self.load()
+        else:
+            self.set_online()
 
-        Every write also moves due scheduled Rest items to Today and, if anything
-        changed, sets the frontmatter ``updated:`` date."""
+    def edit(
+        self,
+        fn: Callable[[str], str],
+        ok: str | Callable[[], str] | None = None,
+        commit: Callable[[], None] | None = None,
+        failed: Callable[[], None] | None = None,
+    ) -> None:
+        """Apply ``fn`` to the freshest file text and write it, in the background.
+
+        ``fn`` runs on the worker thread, possibly more than once: no Tk, no side effects
+        beyond overwriting its own result. Once saved, ``commit`` runs (before the list is
+        redrawn) and ``ok`` is shown; otherwise ``failed`` runs and the error is shown.
+
+        Every write also moves due scheduled Rest items to Today, tidies timed items and,
+        if anything changed, sets the frontmatter ``updated:`` date."""
         promoted: list[str] = []
+        file = self.file
 
         def full(text: str) -> str:
-            new, moved = model.promote_due(fn(text), dt.date.today())
+            now = dt.datetime.now()
+            new, moved = model.promote_due(fn(text), now.date())
+            new = model.settle_timed(new, now)
             promoted[:] = moved
-            return text if new == text else model.touch_updated(new, _today_iso())
+            return text if new == text else model.touch_updated(new, now.date().isoformat())
 
+        def done(snap: Snapshot | None, error: BaseException | None) -> None:
+            if file is not self.file:
+                self.busy = False
+                return
+            if error is None:
+                self.offline = False
+                if commit:
+                    commit()
+                    self.save_settings()
+                self.apply(snap)
+                message = ok() if callable(ok) else ok
+                if promoted:
+                    message = f"\u23f3 now for today: {_clip(', '.join(promoted), 40)}"
+                if message:
+                    self.set_status(message)
+                return
+            if failed:
+                failed()
+            self.rendered = None  # undo any optimistic drawing
+            self.render()
+            self.load(quiet=True)
+            if isinstance(error, FileNotFoundError):
+                message = "not saved: can't reach the file"
+            elif isinstance(error, OSError):
+                message = f"not saved: {error.strerror or error}"
+            else:
+                message = str(error) if isinstance(error, TodoError) else f"not saved: {error}"
+            self.set_status(message, error=True)
+
+        self.worker.submit(lambda: file.update(full), done)
+
+    # ------------------------------------------------------------------ overdue flashing
+
+    def _overdue(self) -> list[TodoItem]:
+        now = dt.datetime.now()
+        return [i for i in self.items if i.timed and i.timed.overdue(now)]
+
+    def _timed_state(self) -> tuple:
+        """What the clock alone changes in the list (part of the render key)."""
+        now = dt.datetime.now()
+        return tuple((i.timed.overdue(now), i.timed.upcoming(now)) for i in self.items if i.timed)
+
+    def flash(self) -> None:
+        """Swap the colours of the whole card or tile back and forth while anything is overdue."""
         try:
-            self.apply(self.file.update(full))
-            if promoted:
-                self.set_status(f"\u23f3 now for today: {_clip(', '.join(promoted), 40)}")
-            return True
-        except TodoError as e:
-            message = str(e)
-        except OSError as e:
-            message = f"write failed: {e}"
-        self.load(quiet=True)
-        self.set_status(message, error=True)
-        return False
+            if self._flash_saved is not None:
+                saved, self._flash_saved = self._flash_saved, None
+                for w, option, normal, flashed in saved:
+                    # Skip widgets that are gone or were recoloured meanwhile (hover, status...).
+                    if w.winfo_exists() and str(w.cget(option)) == flashed:
+                        w.configure(**{option: normal})
+            elif self._overdue():
+                self._flash_saved = []
+                self._flash_on(self.tile if self.minimized else self.card)
+        finally:
+            self.root.after(FLASH_MS, self.flash)
+
+    def _flash_on(self, w: tk.Widget) -> None:
+        if isinstance(w, (tk.Entry, DatePicker)):
+            return  # stay readable while typing / picking
+        sk = self.skin
+        options = ["background"] + (["foreground"] if isinstance(w, tk.Label) else [])
+        for option in options:
+            normal = str(w.cget(option))
+            flashed = sk.paper if option == "foreground" else sk.accent
+            if option == "background" and normal != sk.paper:
+                continue
+            w.configure(**{option: flashed})
+            self._flash_saved.append((w, option, normal, flashed))
+        for child in w.winfo_children():
+            self._flash_on(child)
 
     # ------------------------------------------------------------------ actions
 
     def on_item_click(self, item: TodoItem, box: tk.Canvas, lbl: tk.Label) -> None:
         if self.busy or self.editing:
+            return
+        if item.timed and item.timed.daily and item.timed.upcoming(dt.datetime.now()):
+            self.set_status(f"starts {_short_date(item.timed.due)}")
             return
         self.busy = True
         self.draw_box(box, int(box.cget("width")), checked=True)
@@ -901,36 +1122,43 @@ class App:
 
     def complete(self, item: TodoItem) -> None:
         done: list[Completion] = []
+        daily = item.timed is not None and item.timed.daily
 
         def fn(text: str) -> str:
+            if daily:
+                return model.complete_daily(text, item.text, dt.datetime.now())
             new, completion = model.complete_item(text, item.text, item.section, dt.date.today())
-            done.append(completion)
-            self.hidden_done.discard(completion.text)
-            self.done_log.append(completion)  # before the write so the re-render shows it as done
+            done[:] = [completion]
             return new
 
-        try:
-            if self.edit(fn):
-                self.save_settings()
-                self.set_status(self.skin.flash)
-            elif done and done[-1] in self.done_log:
-                self.done_log.remove(done[-1])
-                self.load(quiet=True)
-        finally:
+        def commit() -> None:
             self.busy = False
+            self.hidden_done.discard(item.text)
+            self._last_daily = (item.text, item.timed.due or dt.date.today()) if daily else None
+            self.done_log += done
+
+        def failed() -> None:
+            self.busy = False
+
+        def message() -> str:
+            left = [i for i in self.items if i.text == item.text] if daily else []
+            if left and not left[0].timed.upcoming(dt.datetime.now()):
+                return f"caught up · today's is still due by {model.short_time(item.timed.time)}"
+            return self.skin.flash
+
+        self.edit(fn, message, commit, failed)
 
     # --- reordering (docs/SCOPE.md §13)
 
     def _siblings(self, item: TodoItem) -> list[TodoItem]:
-        return self.items if item.section == TODAY else self.rest
+        return [i for i in self.items if i.timed is None] if item.section == TODAY else self.rest
 
     def reorder(self, item: TodoItem, to_pos: int) -> None:
         sibs = self._siblings(item)
         if item not in sibs or self.busy or self.editing:
             return
         from_pos = sibs.index(item)
-        if self.edit(lambda t: model.reorder_item(t, item.section, item.text, from_pos, to_pos)):
-            self.set_status("moved")
+        self.edit(lambda t: model.reorder_item(t, item.section, item.text, from_pos, to_pos), "moved")
 
     def reorder_press(self, e, item: TodoItem) -> None:
         self._reorder = {"item": item, "y": e.y_root, "moved": False, "slot": None, "line": None}
@@ -960,6 +1188,8 @@ class App:
                 return
             st["moved"] = True
         item = st["item"]
+        if item.timed is not None:
+            return
         hit = self._slot_at(item, e.y_root)
         if hit is None:
             return
@@ -993,8 +1223,14 @@ class App:
         if self.busy or self.editing:
             return
         if row.completion is None:
-            if self.edit(lambda text: model.uncheck_today_item(text, row.item.text)):
-                self.set_status(f"reopened: {row.item.text}")
+            timed = row.item.timed
+            if timed and timed.daily:
+                due = dt.date.today()
+                if self._last_daily and self._last_daily[0] == row.item.text:
+                    due = self._last_daily[1]
+                self.undo_daily(row.item.text, due)
+                return
+            self.edit(lambda text: model.uncheck_today_item(text, row.item.text), f"reopened: {row.item.text}")
         else:
             self.undo(row.completion)
 
@@ -1005,77 +1241,91 @@ class App:
             if not logged:
                 return
             completion = logged[-1]
-        if completion in self.done_log:
-            self.done_log.remove(completion)
-        if self.edit(lambda text: model.undo_completion(text, completion)):
-            self.set_status(f"undid: {completion.text}")
-        self.save_settings()
+
+        def commit() -> None:
+            if completion in self.done_log:
+                self.done_log.remove(completion)
+
+        self.edit(lambda text: model.undo_completion(text, completion), f"undid: {completion.text}", commit)
+
+    def undo_daily(self, text: str, due: dt.date) -> None:
+        def commit() -> None:
+            self._last_daily = None
+
+        self.edit(lambda t: model.reopen_daily(t, text, due), "reopened", commit)
 
     def add_from_entry(self) -> None:
         text = self.entry.get()
         if self.entry.cget("fg") == self.skin.muted or not text.strip():
             return
         result: list = []
+        log = list(self.done_log)
+        self.entry.delete(0, "end")
 
         def fn(t: str) -> str:
-            new, outcome, completion = model.add_to_today(t, text, self.done_log)
+            new, outcome, completion = model.add_to_today(t, text, log, dt.datetime.now())
             result[:] = [outcome, completion]
             return new
 
-        if not self.edit(fn):
-            return
-        outcome, completion = result
-        if completion is not None and completion in self.done_log:
-            self.done_log.remove(completion)
-            self.save_settings()
-        self.entry.delete(0, "end")
-        self.set_status({
-            "exists": "already in Today",
-            "unchecked": "reopened",
-            "from_rest": "moved from Rest",
-            "undone": "undid done",
-            "from_done": "reopened from Done",
-        }.get(outcome, "added"))
+        def commit() -> None:
+            if result[1] in self.done_log:
+                self.done_log.remove(result[1])
+
+        def message() -> str:
+            typed = model.parse_typed(text, dt.datetime.now())
+            when = f" · {'daily' if typed.daily else 'once'} by {model.short_time(typed.time)}" if typed else ""
+            return {
+                "exists": "already in Today",
+                "unchecked": "reopened",
+                "from_rest": "moved from Rest",
+                "undone": "undid done",
+                "from_done": "reopened from Done",
+            }.get(result[0], "added") + when
+
+        def failed() -> None:  # give the text back unless something new is being typed
+            if self.entry.cget("fg") == self.skin.muted or not self.entry.get():
+                self.entry.delete(0, "end")
+                self.entry.insert(0, text)
+                self.entry.configure(fg=self.skin.ink)
+
+        self.edit(fn, message, commit, failed)
 
     # --- item menu actions (docs/SCOPE.md §10-14)
 
     def move(self, item: TodoItem, dst: str) -> None:
-        if self.edit(lambda t: model.move_item(t, item.text, item.section, dst)):
-            self.set_status(f"moved to {dst.title()}")
+        self.edit(lambda t: model.move_item(t, item.text, item.section, dst), f"moved to {dst.title()}")
 
-    def snooze(self, item: TodoItem, when: dt.date) -> bool:
-        if self.edit(lambda t: model.schedule_item(t, item.text, item.section, when, dt.date.today())):
-            due = when <= dt.date.today()
-            self.set_status("moved to Today" if due else f"\u23f3 {_short_date(when)}")
-            return True
-        return False
+    def snooze(self, item: TodoItem, when: dt.date) -> None:
+        self.edit(
+            lambda t: model.schedule_item(t, item.text, item.section, when, dt.date.today()),
+            "moved to Today" if when <= dt.date.today() else f"\u23f3 {_short_date(when)}",
+        )
 
     def clear_schedule(self, item: TodoItem) -> None:
-        if self.edit(lambda t: model.clear_schedule(t, item.text)):
-            self.set_status("schedule cleared")
+        self.edit(lambda t: model.clear_schedule(t, item.text), "schedule cleared")
 
     def delete(self, item: TodoItem) -> None:
-        if self.edit(lambda t: model.delete_item(t, item.section, item.text)):
-            self.set_status(f"deleted: {_clip(item.text)}")
+        self.edit(lambda t: model.delete_item(t, item.section, item.text), f"deleted: {_clip(item.text)}")
 
     def clean_done(self) -> None:
         """Visual only: hide today's done rows. The file is never touched."""
         n = len(self.done_rows)
         self.done_log = []
-        self.hidden_done.update(r.item.text for r in self.done_rows if r.completion is None)
+        self.hidden_done.update(r.item.text for r in self.done_rows)
         self.save_settings()
         self.load(quiet=True)
         self.set_status(f"hid {n} done item{'s' if n != 1 else ''}")
 
     def start_edit(self, item: TodoItem) -> None:
         def submit(value: str) -> bool:
-            if not value.strip() or " ".join(value.split()) == item.text:
+            if not value.strip() or " ".join(value.split()) == initial:
                 return True  # empty / unchanged = cancel
-            if self.edit(lambda t: model.rename_item(t, item.section, item.text, value)):
-                self.set_status("edited")
+            self.edit(lambda t: model.rename_item(t, item.section, item.text, value, dt.datetime.now()), "edited")
             return True
 
-        self.inline_field(item, item.text, submit, "edit: Enter saves · Esc cancels")
+        initial = model.typed_form(item.timed) if item.timed else item.text
+        hint = "Enter saves · Esc cancels" + (" · add \"by 11am\" to set a time" if item.section == TODAY else "")
+        self.inline_field(item, initial, submit, hint)
 
     def pick_date(self, item: TodoItem) -> None:
         """*Pick date…*: a calendar below the item's list (Today items or the Rest list).
@@ -1189,6 +1439,7 @@ class App:
         self.minimized = not self.minimized
         self.layout()
         self.ensure_on_screen(full=True)  # e.g. restoring near the bottom edge
+        self.remember_position()
         self.save_settings()
 
     def restore(self) -> None:
@@ -1218,8 +1469,10 @@ class App:
         self.settings["file"] = str(chosen)
         self.done_log = []  # completions belong to the old file
         self.hidden_done.clear()
+        self._last_daily = None
         self.rendered = None
         self.last_sig = None
+        self.loaded = False
         self.save_settings()
         self.load()
 
@@ -1239,7 +1492,10 @@ class App:
             self.item_menu(menu, item)
             menu.add_separator()
         logged = [r.completion for r in self.done_rows if r.completion is not None]
-        if logged:
+        if self._last_daily is not None:
+            text, due = self._last_daily
+            menu.add_command(label=f"Undo done: {_clip(text)}", command=lambda: self.undo_daily(text, due))
+        elif logged:
             last = logged[-1].text
             menu.add_command(label=f"Undo done: {last[:30]}{'…' if len(last) > 30 else ''}", command=self.undo)
         else:
@@ -1269,11 +1525,21 @@ class App:
         """Per-item actions at the top of the context menu."""
         today = dt.date.today()
         menu.add_command(label=_clip(item.text, 36), state="disabled")
-        if item.section == TODAY and self.has_rest:
+        timed = item.timed
+        if timed is not None:  # deadlines can't be snoozed or parked: that is the point of them
+            menu.add_command(
+                label="Make it one time only" if timed.daily else "Repeat every day",
+                command=lambda: self.edit(lambda t: model.set_daily(t, item.text, not timed.daily), "changed"),
+            )
+            menu.add_command(
+                label=f"Remove time (by {model.short_time(timed.time)})",
+                command=lambda: self.edit(lambda t: model.clear_time(t, item.text), "time removed"),
+            )
+        elif item.section == TODAY and self.has_rest:
             menu.add_command(label="Move to Rest", command=lambda: self.move(item, REST))
         if item.section == REST:
             menu.add_command(label="Move to Today", command=lambda: self.move(item, TODAY))
-        if self.has_rest:
+        if self.has_rest and timed is None:
             snooze = tk.Menu(menu, tearoff=0)
             for days in range(1, 8):
                 d = today + dt.timedelta(days=days)
@@ -1296,10 +1562,9 @@ class App:
     # ------------------------------------------------------------------ lifecycle
 
     def save_settings(self) -> None:
-        self.root.update_idletasks()  # so winfo_x/y reflect any pending geometry change
         self.settings.update(
-            skin=self.skin.key, x=self.root.winfo_x(), y=self.root.winfo_y(), minimized=self.minimized,
-            rest_open=self.rest_open,
+            skin=self.skin.key, minimized=self.minimized, rest_open=self.rest_open,
+            hidden_done={"date": self._date, "items": sorted(self.hidden_done)},
             done_today={
                 "date": self._date,
                 "items": [
@@ -1309,6 +1574,12 @@ class App:
             },
         )
         settings_mod.save(self.settings)
+
+    def _load_hidden(self) -> set[str]:
+        data = self.settings.get("hidden_done")
+        if not isinstance(data, dict) or data.get("date") != _today_iso():
+            return set()
+        return {str(x) for x in data.get("items", [])}
 
     def _load_done_log(self) -> list[Completion]:
         data = self.settings.get("done_today")
@@ -1324,5 +1595,8 @@ class App:
         return log
 
     def exit(self) -> None:
+        self.worker.finish(3.0)  # don't lose a click that is still being saved
         self.save_settings()
+        for job in self.root.tk.splitlist(self.root.tk.call("after", "info")):
+            self.root.after_cancel(job)
         self.root.destroy()

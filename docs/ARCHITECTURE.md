@@ -98,6 +98,22 @@ Dependency direction: `ui → model, store, skins, settings, monitors, datepicke
   within Today/Rest; positions index the open top-level items in file order and
   `from_pos` must hold `item_text` (else `ItemNotFound`).
 
+## Fork additions (myreminder)
+
+- **Timed items** (`model.Timed`, `parse_timed`, `parse_typed`): state is derived from `📅`/`✅` and the
+  clock (`overdue`, `upcoming`, `done_today`), never stored. `settle_timed` runs on every write and
+  fixes hand edits (missing `📅`, a daily item ticked `[x]` elsewhere). `TodoItem.text` of a timed item is
+  `label ⏰ HH:MM`; the UI shows `timed.label` plus a badge.
+- **Worker** (`worker.py`): one thread runs all polls, reads and edits in order; `App.drain()` delivers
+  results on the Tk thread. `App.edit(fn, ok, commit, failed)` is therefore asynchronous, and `fn` may
+  run twice: keep it free of Tk and side effects.
+- **Locking** (`TodoFile._lock`): `.<name>.lock` created exclusively next to the file, since it has to
+  work over SMB. Abandoned locks are taken over after 5 s. `update()` also re-checks the signature right
+  before replacing the file, for editors that don't know the lock.
+- **Flashing** (`App.flash`): recolours widgets and records what it changed, restoring only values
+  nobody else changed since. Entries and the date picker are left alone.
+- **Position**: `positions` in settings maps `monitors.layout_key()` to x, y. Automatic moves are not saved.
+
 ## File handling (`store.py`)
 
 - **Read**: bytes → detect UTF-8 BOM and CRLF → decode → normalize to `\n`.

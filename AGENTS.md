@@ -34,7 +34,12 @@ with any behaviour change.
   Rest (moved, promoted, completed, pulled by add). Markers elsewhere are
   ignored and left untouched. Spec: `docs/SCOPE.md` §12.
 
+- This is a fork (myreminder). Timed daily items `⏰ HH:MM 🔁 every day 📅 date ✅ date` live in Today:
+  see `docs/SCOPE.md` §16-21. File access only through `App.worker` / `App.edit`, never on the Tk thread.
+
 ## Code layout
+
+- `queryminder/worker.py` — background file-access thread.
 
 - `queryminder/model.py` — pure str→str parsing/editing. No I/O, no Tk. All
   file-format logic belongs here, with unit tests.

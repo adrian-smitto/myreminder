@@ -87,6 +87,14 @@ def fit(x: int | None, y: int | None, width: int, height: int, monitors: list[Mo
     return nx, ny
 
 
+def layout_key(monitors: list[Monitor]) -> str:
+    """Identifies a monitor arrangement, so each one (docked, undocked) keeps its own position."""
+    return ";".join(
+        f"{m.work.left},{m.work.top},{m.work.right},{m.work.bottom}"
+        for m in sorted(monitors, key=lambda m: (m.work.left, m.work.top))
+    )
+
+
 def cocoa_rect(x: float, y: float, width: float, height: float, primary_height: float) -> Rect:
     """Cocoa frame (origin bottom-left of the primary screen, y up) -> Tk screen rect
     (origin top-left of the primary screen, y down)."""

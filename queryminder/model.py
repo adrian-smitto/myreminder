@@ -16,13 +16,23 @@ block so nested children are never orphaned.
 An open top-level Rest item may end with a schedule marker ``⏳ YYYY-MM-DD``:
 a one-shot "move me to Today on that date" alarm, stripped whenever the item
 leaves Rest. Markers anywhere else are ignored (kept as plain text).
+
+A *timed* item in Today has a deadline::
+
+    - [ ] exercise ⏰ 11:00 🔁 every day 📅 2026-12-24 ✅ 2026-12-23
+
+``📅`` is the day of the next open deadline and ``✅`` (daily items only) the day it was
+last ticked. A daily item stays unchecked in Today for good: ticking it moves ``📅``
+forward. "Done today" and "overdue" follow from the dates, so nothing has to reset the
+item at midnight and every device sharing the file agrees. The item is identified by
+``exercise ⏰ 11:00``, so the same text can exist at several times.
 """
 
 from __future__ import annotations
 
 import datetime as dt
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Iterable
 
 TODAY = "today"
@@ -38,6 +48,22 @@ UPDATED_RE = re.compile(r"^updated:\s*.*$")
 MARKER_RE = re.compile(r"^(?P<text>.*?)\s*\u23f3\s*(?P<date>\d{4}-\d{2}-\d{2})\s*$")
 
 
+CLOCK, REPEAT, DUE = "\u23f0", "\U0001f501", "\U0001f4c5"  # ⏰ 🔁 📅
+TIMED_RE = re.compile(
+    rf"^(?P<label>.*?)\s*{CLOCK}\s*(?P<h>[01]?\d|2[0-3]):(?P<m>[0-5]\d)"
+    rf"(?P<daily>\s*{REPEAT}\s*(?:every day|daily))?"
+    rf"(?:\s*{DUE}\s*(?P<due>\d{{4}}-\d{{2}}-\d{{2}}))?"
+    rf"(?:\s*{DONE_MARKER}\s*(?P<last>\d{{4}}-\d{{2}}-\d{{2}}))?\s*$"
+)
+# What the user types: "exercise by 11am", "exercise - (by 11:30 pm)", "call bank by 15:00 once"
+TYPED_TIME_RE = re.compile(
+    r"^(?P<label>.+?)[\s\-–—,]*[\s(]by\s+"
+    r"(?:(?P<h>\d{1,2})(?::(?P<m>[0-5]\d))?\s*(?P<ap>[ap])\.?m\.?|(?P<h24>[01]?\d|2[0-3]):(?P<m24>[0-5]\d)|(?P<word>noon|midnight))"
+    r"\s*\)?(?:\s*,?\s*(?P<rep>daily|every\s?day|once))?\s*\)?$",
+    re.IGNORECASE,
+)
+
+
 class TodoError(Exception):
     """Base error for model problems shown to the user."""
 
@@ -51,12 +77,45 @@ class ItemNotFound(TodoError):
 
 
 @dataclass(frozen=True)
+class Timed:
+    label: str
+    time: dt.time
+    daily: bool
+    due: dt.date | None = None  # day of the next open deadline; None = not stamped yet
+    last: dt.date | None = None  # day a daily item was last ticked
+
+    @property
+    def text(self) -> str:
+        """Identity: label plus time."""
+        return f"{self.label} {CLOCK} {self.time:%H:%M}"
+
+    def render(self) -> str:
+        out = self.text + (f" {REPEAT} every day" if self.daily else "")
+        if self.due:
+            out += f" {DUE} {self.due.isoformat()}"
+        if self.daily and self.last:
+            out += f" {DONE_MARKER} {self.last.isoformat()}"
+        return out
+
+    def overdue(self, now: dt.datetime) -> bool:
+        return dt.datetime.combine(self.due or now.date(), self.time) <= now
+
+    def upcoming(self, now: dt.datetime) -> bool:
+        """Nothing to do today (ticked already, or starts later)."""
+        return self.due is not None and self.due > now.date()
+
+    def done_today(self, now: dt.datetime) -> bool:
+        return self.daily and self.upcoming(now) and self.last == now.date()
+
+
+@dataclass(frozen=True)
 class TodoItem:
     text: str  # for open Rest items: without the schedule marker
     done: bool
     children: tuple[str, ...] = ()
     scheduled: dt.date | None = None  # open Rest items only
     section: str = TODAY
+    timed: Timed | None = None  # Today items with a deadline
 
 
 @dataclass(frozen=True)
@@ -176,11 +235,64 @@ def split_marker(text: str) -> tuple[str, dt.date | None]:
     return text, None
 
 
+def _iso(raw: str | None) -> dt.date | None:
+    try:
+        return dt.date.fromisoformat(raw) if raw else None
+    except ValueError:
+        return None
+
+
+def parse_timed(text: str) -> Timed | None:
+    m = TIMED_RE.match(text)
+    if not m or not m.group("label"):
+        return None
+    return Timed(
+        m.group("label"), dt.time(int(m.group("h")), int(m.group("m"))), bool(m.group("daily")),
+        _iso(m.group("due")), _iso(m.group("last")),
+    )
+
+
+def parse_typed(raw: str, now: dt.datetime, daily: bool = True) -> Timed | None:
+    """``exercise by 11am`` -> Timed. Repeats daily unless ``once`` is typed (``daily`` is the
+    default when neither is). If the time already passed today, it starts tomorrow."""
+    m = TYPED_TIME_RE.match(" ".join(raw.split()))
+    if not m:
+        return None
+    if m.group("word"):
+        at = dt.time(12 if m.group("word").lower() == "noon" else 0)
+    elif m.group("h24") is not None:
+        at = dt.time(int(m.group("h24")), int(m.group("m24")))
+    else:
+        h = int(m.group("h"))
+        if not 1 <= h <= 12:
+            return None
+        at = dt.time(h % 12 + (12 if m.group("ap").lower() == "p" else 0), int(m.group("m") or 0))
+    if at == dt.time(0):
+        at = dt.time(23, 59)  # "by midnight" means the end of today, not its start
+    if m.group("rep"):
+        daily = m.group("rep").lower() != "once"
+    late = now >= dt.datetime.combine(now.date(), at)
+    return Timed(m.group("label").rstrip(" -–—,("), at, daily, now.date() + dt.timedelta(days=int(late)))
+
+
+def short_time(t: dt.time) -> str:
+    """``11 AM``, ``9:30 PM``."""
+    return f"{t.hour % 12 or 12}{f':{t.minute:02}' if t.minute else ''} {'PM' if t.hour >= 12 else 'AM'}"
+
+
+def typed_form(t: Timed) -> str:
+    """The inverse of ``parse_typed``, for the edit field."""
+    return f"{t.label} by {short_time(t.time)}{'' if t.daily else ' once'}"
+
+
 def _display_text(line: str, section: str) -> str:
     """Text an item is shown and identified by in ``section``."""
     text = _item_text(line)
     if section == REST and not _item_done(line):
         text = split_marker(text)[0]
+    if section == TODAY:
+        timed = parse_timed(text)
+        text = timed.text if timed else text
     return text
 
 
@@ -205,6 +317,9 @@ def _strip_done_date(line: str) -> str:
 def match_key(text: str) -> str:
     """Duplicate-detection key: markers removed, whitespace collapsed, case-folded."""
     text = DONE_DATE_RE.sub("", text)
+    timed = parse_timed(text)
+    if timed:
+        text = timed.text
     return " ".join(split_marker(text)[0].split()).casefold()
 
 
@@ -219,7 +334,8 @@ def _make_item(lines: list[str], start: int, end: int, section: str) -> TodoItem
     line = lines[start]
     done = _item_done(line)
     scheduled = split_marker(_item_text(line))[1] if section == REST and not done else None
-    return TodoItem(_display_text(line, section), done, tuple(lines[start + 1 : end]), scheduled, section)
+    return TodoItem(_display_text(line, section), done, tuple(lines[start + 1 : end]), scheduled, section,
+                    parse_timed(_item_text(line)) if section == TODAY else None)
 
 
 def pending_today(text: str) -> list[TodoItem]:
@@ -324,7 +440,7 @@ def uncheck_today_item(text: str, item_text: str) -> str:
     lines = _lines(text)
     sec = _require(lines, TODAY)
     for start, _end in _top_items(lines, sec):
-        if _item_done(lines[start]) and _item_text(lines[start]) == item_text:
+        if _item_done(lines[start]) and _display_text(lines[start], TODAY) == item_text:
             lines[start] = _uncheck_line(lines[start])
             return _join(lines)
     raise ItemNotFound(f'"{item_text}" is not checked in Today')
@@ -337,15 +453,19 @@ def add_item(text: str, item_text: str) -> str:
 
 
 def add_to_today(
-    text: str, item_text: str, done_today: Iterable[Completion] = ()
+    text: str, item_text: str, done_today: Iterable[Completion] = (), now: dt.datetime | None = None
 ) -> tuple[str, str, Completion | None]:
     """Duplicate-aware add (docs/SCOPE.md §8).
 
     Returns ``(new_text, outcome, completion)``; ``outcome`` is one of
     ``exists``, ``unchecked``, ``from_rest``, ``undone``, ``from_done``, ``added``.
     ``completion`` is the entry of ``done_today`` that was undone (``undone`` only).
+    With ``now``, typed deadlines (``... by 11am``) are understood.
     """
     item_text = clean_item_text(item_text)
+    typed = parse_typed(item_text, now) if now else None
+    if typed:
+        item_text = typed.render()
     key = match_key(item_text)
     lines = _lines(text)
     today = _require(lines, TODAY)
@@ -356,7 +476,7 @@ def add_to_today(
             return text, "exists", None
     for start, _end in today_spans:
         if _item_done(lines[start]) and match_key(_item_text(lines[start])) == key:
-            return uncheck_today_item(text, _item_text(lines[start])), "unchecked", None
+            return uncheck_today_item(text, _display_text(lines[start], TODAY)), "unchecked", None
     rest = find_section(lines, REST)
     if rest is not None:
         for start, _end in _top_items(lines, rest):
@@ -369,6 +489,8 @@ def add_to_today(
     for start, end in _top_items(lines, done):
         if match_key(_item_text(lines[start])) == key:
             block = [_uncheck_line(_strip_done_date(_strip_marker(lines[start])))] + [_uncheck_line(x) for x in lines[start + 1 : end]]
+            if typed:  # a new deadline, not the one it was done for
+                block[0] = _with_text(block[0], item_text)
             remaining = _remove_block(lines, start, end)
             return _join(_insert_top_of(remaining, TODAY, block)), "from_done", None
     return add_item(text, item_text), "added", None
@@ -482,11 +604,94 @@ def promote_due(text: str, today: dt.date) -> tuple[str, list[str]]:
     return _join(_insert_top_of(lines, TODAY, blocks)), moved
 
 
-def rename_item(text: str, section: str, old: str, new: str) -> str:
-    """Change an open item's own text; checkbox, children and Rest marker are kept."""
+# --------------------------------------------------------------------------- deadlines
+
+
+def _set_timed(text: str, item_text: str, change) -> str:
+    lines = _lines(text)
+    start, _end = _find_pending(lines, TODAY, item_text)
+    timed = parse_timed(_item_text(lines[start]))
+    if timed is None:
+        raise ItemNotFound(f'"{item_text}" has no time')
+    lines[start] = _with_text(lines[start], change(timed))
+    return _join(lines)
+
+
+def _ticked(t: Timed, now: dt.datetime) -> Timed:
+    if t.upcoming(now):
+        return t  # already ticked, e.g. on another device
+    today = now.date()
+    if t.due is not None and t.due < today and now < dt.datetime.combine(today, t.time):
+        return replace(t, due=today, last=t.due)  # an earlier day's; today's is still to come
+    return replace(t, due=today + dt.timedelta(days=1), last=today)
+
+
+def complete_daily(text: str, item_text: str, now: dt.datetime) -> str:
+    """Tick a daily item: every deadline that already passed is settled, or today's if
+    nothing is late. A missed yesterday ticked this morning leaves today's deadline open."""
+    return _set_timed(text, item_text, lambda t: _ticked(t, now).render())
+
+
+def reopen_daily(text: str, item_text: str, due: dt.date) -> str:
+    """Undo ``complete_daily``: the deadline of ``due`` is open again."""
+    return _set_timed(text, item_text, lambda t: replace(t, due=due, last=None).render())
+
+
+def set_daily(text: str, item_text: str, daily: bool) -> str:
+    return _set_timed(text, item_text, lambda t: replace(t, daily=daily).render())
+
+
+def clear_time(text: str, item_text: str) -> str:
+    return _set_timed(text, item_text, lambda t: t.label)
+
+
+def settle_timed(text: str, now: dt.datetime) -> str:
+    """Tidy timed items edited outside the app: a missing ``📅`` becomes today, and a daily
+    item ticked ``[x]`` in Obsidian counts as ticked here (unchecked, moved forward)."""
+    lines = _lines(text)
+    sec = find_section(lines, TODAY)
+    if sec is None:
+        return text
+    for start, _end in _top_items(lines, sec):
+        t = parse_timed(_item_text(lines[start]))
+        if t is None:
+            continue
+        new, mark = t if t.due else replace(t, due=now.date()), None
+        if t.daily and _item_done(lines[start]):
+            new, mark = _ticked(new, now), " "
+        if new != t or mark:
+            lines[start] = _with_text(lines[start], new.render(), mark)
+    return _join(lines)
+
+
+def done_on(text: str, day: dt.date) -> list[Completion]:
+    """Items in Done completed on ``day`` by any device (from their ``✅`` date), oldest first."""
+    lines = _lines(text)
+    sec = find_section(lines, DONE)
+    out = []
+    for start, end in _top_items(lines, sec) if sec else []:
+        raw = _item_text(lines[start])
+        if not _item_done(lines[start]) or not re.search(rf"{DONE_MARKER}\s*{day.isoformat()}\s*$", raw):
+            continue
+        block = lines[start:end]
+        original = [_uncheck_line(_strip_done_date(block[0]))] + [_uncheck_line(x) for x in block[1:]]
+        out.append(Completion(_display_text(original[0], TODAY), tuple(original), tuple(block)))
+    return out[::-1]
+
+
+def rename_item(text: str, section: str, old: str, new: str, now: dt.datetime | None = None) -> str:
+    """Change an open item's own text; checkbox, children and Rest marker are kept.
+    In Today, with ``now``, the typed text also sets, changes or removes the deadline."""
     new = clean_item_text(new)
     lines = _lines(text)
     start, _end = _find_pending(lines, section, old)
+    if section == TODAY and now:
+        before = parse_timed(_item_text(lines[start]))
+        typed = parse_typed(new, now, daily=before.daily if before else True)
+        if typed:
+            if before and (typed.time == before.time or before.done_today(now)):
+                typed = replace(typed, due=before.due, last=before.last)
+            new = typed.render()
     if section == REST:
         when = split_marker(_item_text(lines[start]))[1]
         if when is not None and split_marker(new)[1] is None:
@@ -501,10 +706,15 @@ def reorder_item(text: str, section: str, item_text: str, from_pos: int, to_pos:
     Positions count the section's open top-level items in file order; ``to_pos`` is
     the item's index among them after the move. ``from_pos`` must hold ``item_text``
     (guards against a file that changed under us). Checked items and anything else
-    in the section stay where they are; schedule markers are kept."""
+    in the section stay where they are; schedule markers are kept. Timed Today items
+    are shown sorted by deadline, so they are not counted and can't be moved."""
+
+    def movable(ls: list[str], s: int) -> bool:
+        return not _item_done(ls[s]) and not (section == TODAY and parse_timed(_item_text(ls[s])))
+
     lines = _lines(text)
     sec = _require(lines, section)
-    open_spans = [(s, e) for s, e in _top_items(lines, sec) if not _item_done(lines[s])]
+    open_spans = [(s, e) for s, e in _top_items(lines, sec) if movable(lines, s)]
     if not 0 <= from_pos < len(open_spans) or _display_text(lines[open_spans[from_pos][0]], section) != item_text:
         raise ItemNotFound(f'"{item_text}" is no longer at that position in {section.title()}')
     if not 0 <= to_pos < len(open_spans):
@@ -515,7 +725,7 @@ def reorder_item(text: str, section: str, item_text: str, from_pos: int, to_pos:
     block = lines[start:end]
     rest_lines = lines[:start] + lines[end:]
     sec2 = _require(rest_lines, section)
-    spans = [(s, e) for s, e in _top_items(rest_lines, sec2) if not _item_done(rest_lines[s])]
+    spans = [(s, e) for s, e in _top_items(rest_lines, sec2) if movable(rest_lines, s)]
     at = spans[to_pos][0] if to_pos < len(spans) else spans[-1][1]
     return _join(rest_lines[:at] + block + rest_lines[at:])
 

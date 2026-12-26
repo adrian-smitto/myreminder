@@ -1,4 +1,20 @@
-# Queryminder
+# myreminder
+
+A fork of [Queryminder](https://github.com/diegogarber/queryminder) by Diego Garber, built around a
+**daily list with deadlines** that several computers share. What it adds:
+
+- **Deadlines**: type `exercise by 11am` or `take vitamin (by 9pm)`. It repeats every day; end with
+  `once` for a single time. If the time already passed today, it starts tomorrow.
+- **Nagging**: from the deadline on, the whole card (or the minimized tile) flashes until you mark the
+  item done. There is no snooze, and a missed day stays overdue. Right-click an item to make it one
+  time only or to remove its time.
+- **Shared file**: put the `.md` file on a NAS and choose it on every computer. Marking something done
+  on one stops the flashing on all of them. If the NAS can't be reached, the card keeps the last list.
+- **Position per monitor setup**: the card returns to its place when a monitor comes back.
+
+The package and settings folder are still called `queryminder`, to keep merging upstream easy.
+
+## Queryminder
 
 Always-on-top desktop card for the `## Today` (and, collapsed, `## Rest`) sections of a Markdown to-do file.
 The first run asks which `.md` file to use (pick one, or type a new name to create it
