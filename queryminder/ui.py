@@ -1532,7 +1532,7 @@ class App:
             ):
                 if repeat != timed.repeat:
                     menu.add_command(label=label, command=lambda r=repeat: self.edit(
-                        lambda t: model.set_repeat(t, item.text, r, dt.date.today()), "changed"))
+                        lambda t: model.set_repeat(t, item.text, r, dt.datetime.now()), "changed"))
             menu.add_command(
                 label=f"Remove time (by {model.short_time(timed.time)})",
                 command=lambda: self.edit(lambda t: model.clear_time(t, item.text), "time removed"),

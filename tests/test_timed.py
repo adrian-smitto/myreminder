@@ -120,9 +120,28 @@ class WeekdayTests(unittest.TestCase):
 
     def test_change_repeat(self):
         text = self.text(self.SAT).replace("every weekday", "every day")
-        self.assertEqual(only(model.set_repeat(text, "teeth ⏰ 11:00", "weekdays", self.SAT)).due, self.MON)
+        self.assertEqual(only(model.set_repeat(text, "teeth ⏰ 11:00", "weekdays", self.at(self.SAT, 9))).due, self.MON)
         late = self.text(self.FRI)
-        self.assertEqual(only(model.set_repeat(late, "teeth ⏰ 11:00", "daily", self.SAT)).due, self.FRI)
+        self.assertEqual(only(model.set_repeat(late, "teeth ⏰ 11:00", "daily", self.at(self.SAT, 9))).due, self.FRI)
+
+    def test_weekdays_to_daily_on_a_weekend_does_not_wait_for_monday(self):
+        sunday = self.SAT + dt.timedelta(days=1)
+        for hour, due in ((9, self.SAT), (15, sunday)):
+            now = self.at(self.SAT, hour)
+            menu = model.set_repeat(self.text(self.MON), "teeth ⏰ 11:00", "daily", now)
+            edited = model.rename_item(self.text(self.MON), "today", "teeth ⏰ 11:00", "teeth by 11am daily", now)
+            self.assertEqual((only(menu).due, only(edited).due), (due, due))
+
+    def test_change_repeat_after_ticking_does_not_reopen_today(self):
+        done = model.complete_daily(self.text(self.FRI), "teeth ⏰ 11:00", self.at(self.FRI, 9))
+        t = only(model.set_repeat(done, "teeth ⏰ 11:00", "daily", self.at(self.FRI, 10)))
+        self.assertEqual(t.due, self.SAT)
+        self.assertTrue(t.done_today(self.at(self.FRI, 10)))
+
+    def test_edit_to_weekdays_skips_the_weekend(self):
+        text = self.text(self.SAT).replace("every weekday", "every day")
+        out = model.rename_item(text, "today", "teeth ⏰ 11:00", "teeth by 11am mon-fri", self.at(self.SAT, 9))
+        self.assertEqual(only(out).due, self.MON)
 
 
 class EditTests(unittest.TestCase):

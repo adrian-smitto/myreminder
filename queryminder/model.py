@@ -648,12 +648,24 @@ def reopen_daily(text: str, item_text: str, due: dt.date) -> str:
     return _set_timed(text, item_text, lambda t: replace(t, due=due, last=None).render())
 
 
-def set_repeat(text: str, item_text: str, repeat: str, today: dt.date) -> str:
-    """``repeat``: ``daily``, ``weekdays`` or ``once``. An overdue deadline stays overdue."""
+def _reschedule(t: Timed, now: dt.datetime) -> Timed:
+    """The next deadline after the repeat changed: a Mon-Fri item waiting for Monday that
+    becomes daily is due on the weekend already. A missed earlier day stays overdue."""
+    today = now.date()
+    if t.due is None or t.due < today:
+        return t
+    if t.due == today:
+        return replace(t, due=t.first_day(today))
+    over = t.last == today or now >= dt.datetime.combine(today, t.time)
+    return replace(t, due=t.first_day(today + dt.timedelta(days=int(over))))
+
+
+def set_repeat(text: str, item_text: str, repeat: str, now: dt.datetime) -> str:
+    """``repeat``: ``daily``, ``weekdays`` or ``once``."""
 
     def change(t: Timed) -> str:
         t = replace(t, daily=repeat != "once", weekdays=repeat == "weekdays")
-        return (replace(t, due=t.first_day(t.due)) if t.due and t.due >= today else t).render()
+        return _reschedule(t, now).render()
 
     return _set_timed(text, item_text, change)
 
@@ -708,6 +720,8 @@ def rename_item(text: str, section: str, old: str, new: str, now: dt.datetime | 
         if typed:
             if before and (typed.time == before.time or before.done_today(now)):
                 typed = replace(typed, due=before.due, last=before.last)
+                if typed.repeat != before.repeat:
+                    typed = _reschedule(typed, now)
             new = typed.render()
     if section == REST:
         when = split_marker(_item_text(lines[start]))[1]
