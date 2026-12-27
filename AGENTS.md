@@ -77,6 +77,9 @@ Windows: autostart is a `Queryminder.lnk` shortcut in the user's Startup folder 
 install moves, update the shortcut. Remove the shortcut to disable autostart.
 macOS: a LaunchAgent (template in the README).
 
+When an agent restarts the user's card on Windows, launch the shortcut with `explorer.exe <path to .lnk>`: a card
+started as a child of the agent's own shell may be closed when that session ends.
+
 ## Windows/Tk gotchas
 
 - Window is `overrideredirect` + `-topmost`; on Windows the root bg `#ff00fe` is a
