@@ -195,19 +195,20 @@ Where these differ from the text above, these win.
 
 16. **Deadlines.** Typing `<text> by <time>` in the add or edit field (`11am`, `11:30 pm`, `21:00`,
     `noon`, `midnight` = 23:59; optional dash / parentheses; optional `daily`, `weekdays` / `mon-fri`
-    (stored as `🔁 every weekday`, Monday to Friday) or `once`, default daily) stores `- [ ] exercise ⏰ 11:00 🔁 every day 📅 2026-12-24`. `📅` is the day of the next
-    open deadline; `✅` after it is the day a daily item was last ticked. If the time already passed
-    when it is added, it starts tomorrow. Only text typed in the app is interpreted, but these
+    (stored as `🔁 every weekday`, Monday to Friday) or `once`, default daily) stores
+    `- [ ] exercise ⏰ 11:00 🔁 every day 📅 2026-12-24`. `📅` is the day of the next open deadline;
+    `✅` after it is the day a daily item was last ticked. If the time already passed when it is
+    added, it starts on its next day. Only text typed in the app is interpreted, but these
     markers may also be written by hand (`📅` is filled in). Text + time identify the item, so
     "vitamin" can exist at two times.
 17. **Order.** Overdue and upcoming deadlines first, then the other items in file order. Timed items
     can't be dragged, moved to Rest or snoozed.
 18. **Ticking a daily item** leaves it in Today and moves `📅` forward: to the next day it
-    applies to, or to today if
-    only an earlier day was missed and today's deadline is still to come. Nothing resets at midnight.
+    applies to, or to today if only an earlier day was missed and today's deadline is still to come. Nothing resets at midnight.
     One-time items go to Done as usual.
 19. **Flashing.** From the deadline on, the card or tile swaps colours every 0.6 s until nothing is
-    overdue, across midnight too. No snooze.
+    overdue, across midnight and weekends too. No snooze, no sound. It does not count as user
+    activity, so screen saver, sleep and lock are not held off.
 20. **Shared file.** All file access is in the background. If the file's folder can't be reached the
     last list stays (and keeps flashing) and the footer says "offline"; edits made meanwhile are
     reported as not saved. Done-today rows include items other devices completed (`✅` date).

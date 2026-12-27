@@ -3,14 +3,43 @@
 A fork of [Queryminder](https://github.com/diegogarber/queryminder) by Diego Garber, built around a
 **daily list with deadlines** that several computers share. What it adds:
 
-- **Deadlines**: type `exercise by 11am` or `take vitamin (by 9pm)`. It repeats every day; end with
-  `weekdays` for Monday to Friday, or `once` for a single time. If the time already passed today, it starts tomorrow.
+- **Deadlines** that repeat every day, Monday to Friday, or happen once.
 - **Nagging**: from the deadline on, the whole card (or the minimized tile) flashes until you mark the
-  item done. There is no snooze, and a missed day stays overdue. Right-click an item to make it one
-  time only or to remove its time.
-- **Shared file**: put the `.md` file on a NAS and choose it on every computer. Marking something done
-  on one stops the flashing on all of them. If the NAS can't be reached, the card keeps the last list.
+  item done. There is no snooze, and a missed day stays overdue.
+- **Shared file**: several computers can use one `.md` file on a NAS.
 - **Position per monitor setup**: the card returns to its place when a monitor comes back.
+- **Retro paper (dark)** skin.
+
+<p align="center">
+  <img src="docs/screenshots/paper-dark.png" alt="Dark skin" width="300">
+  <img src="docs/screenshots/paper-dark-late.png" alt="Flashing because an item is late" width="300">
+</p>
+
+### Setting a time
+
+End the item with `by` and a time, in the add field or with right-click → *Edit…*:
+
+| Type | Result |
+|---|---|
+| `exercise by 11am` | every day |
+| `take vitamin (by 9:30pm) mon-fri` | Monday to Friday (also `weekdays`) |
+| `call bank by 15:00 once` | one time only |
+
+- `noon` and `midnight` (end of the day) work too. `by 9` doesn't: it could be AM or PM, so the item is
+  added without a time.
+- If the time already passed today, the item starts on its next day. Upcoming items are greyed out.
+- Right-click a timed item to change how it repeats or to remove its time. Timed items are sorted by
+  deadline and can't be dragged, snoozed or moved to Rest.
+- Ticking an item missed on an earlier day leaves today's deadline open if it is still to come.
+
+### Sharing the file between computers
+
+1. On each computer: install Python 3, clone this repo and start the card (see *Start* below).
+2. Choose the same file everywhere, e.g. `\\nas\share\todos.md`.
+
+Marking something done on one computer stops the flashing on the others within a second or two. If the
+NAS can't be reached, the card keeps its last list and keeps flashing, but changes aren't saved. Skin
+and position are per computer. Use the same version everywhere: after a `git pull`, restart the card.
 
 The package and settings folder are still called `queryminder`, to keep merging upstream easy.
 

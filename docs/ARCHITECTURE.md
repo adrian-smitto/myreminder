@@ -315,6 +315,14 @@ and stores the answer in settings (`--file` overrides are never persisted).
 
 ## Known limitations
 
+- Fork: *Repeat every day* on a Monday to Friday item keeps its next date, so on a weekend it still
+  waits for Monday.
+- Fork: a text can't have two items at the same time of day with different repeats (text + time is the
+  identity). Mon-Fri plus Sat-Sun at the same time is simply a daily item.
+- Fork: choosing the file (first run, *Change backing file…*) and *Open* still touch the disk on the Tk
+  thread, so they can stall if the NAS is down.
+- Fork: not tested on macOS.
+
 - Two items with identical text in the same section: the first pending one is
   acted on.
 - Due items are only moved while the app runs (any machine running it); two

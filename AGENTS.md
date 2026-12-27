@@ -40,7 +40,6 @@ with any behaviour change.
 ## Code layout
 
 - `queryminder/worker.py` — background file-access thread.
-
 - `queryminder/model.py` — pure str→str parsing/editing. No I/O, no Tk. All
   file-format logic belongs here, with unit tests.
 - `queryminder/store.py` — encoding/newline-preserving I/O, atomic write,
