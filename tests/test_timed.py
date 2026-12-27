@@ -45,8 +45,58 @@ class TypedTests(unittest.TestCase):
     def test_round_trips(self):
         for raw in ("x by 11 AM", "x by 9:30 PM once"):
             t = model.parse_typed(raw, AM10)
-            self.assertEqual(model.typed_form(t), raw)
+            self.assertEqual(model.typed_form(t, D), raw)
             self.assertEqual(model.parse_timed(t.render()), t)
+
+
+class TypedDayTests(unittest.TestCase):
+    NOW = dt.datetime(2026, 12, 27, 15)  # a Sunday
+
+    def check(self, raw, label, due, hm=(12, 0), repeat="once"):
+        t = model.parse_typed(raw, self.NOW)
+        self.assertIsNotNone(t, raw)
+        self.assertEqual((t.label, t.due, t.time, t.repeat), (label, dt.date(*due), dt.time(*hm), repeat), raw)
+
+    def test_days(self):
+        for day in ("monday 12pm", "Mon 12pm", "monday at noon", "12pm monday", "12pm on Monday", "next monday 12pm",
+                    "dec 28 12pm", "December 28th, 12pm", "28 dec 12:00", "12/28 12pm", "12pm 2026-12-28",
+                    "tomorrow 12pm"):
+            self.check(f"move nest by {day}", "move nest", (2026, 12, 28))
+            self.check(f"move nest - (by {day})", "move nest", (2026, 12, 28))
+        self.check("x by jan 5 3pm", "x", (2027, 1, 5), (15, 0))
+        self.check("x by jan 5 2028 3pm", "x", (2028, 1, 5), (15, 0))
+        self.check("x by feb 29 3pm", "x", (2028, 2, 29), (15, 0))
+
+    def test_today(self):
+        self.check("x by sunday 5pm", "x", (2026, 12, 27), (17, 0))
+        self.check("x by sunday 2pm", "x", (2027, 1, 3), (14, 0))  # passed: next week
+        self.check("x by today 2pm", "x", (2026, 12, 27), (14, 0))  # said today: late right away
+
+    def test_day_without_time_is_the_end_of_the_day(self):
+        for day in ("friday", "jan 1", "2027-01-01"):
+            self.check(f"x by {day}", "x", (2027, 1, 1), (23, 59))
+
+    def test_day_with_repeat(self):
+        self.check("x by jan 4 3pm daily", "x", (2027, 1, 4), (15, 0), "daily")
+        self.check("x by jan 2 3pm weekdays", "x", (2027, 1, 4), (15, 0), "weekdays")
+
+    def test_ordinary_text_is_left_alone(self):
+        for raw in ("cut by 1/2", "dry by sun", "a book by may", "pass by at noon", "x by feb 30 3pm", "x by 5 3pm",
+                    "x by someday 3pm", "song by friday night band", "x by 2026-13-40 3pm"):
+            self.assertIsNone(model.parse_typed(raw, self.NOW), raw)
+
+    def test_edit_shows_and_changes_the_day(self):
+        text = "## Today\n- [ ] nest ⏰ 12:00 📅 2026-12-28\n## Done\n"
+
+        def edit(new):
+            return only(model.rename_item(text, "today", "nest ⏰ 12:00", new, self.NOW))
+
+        self.assertEqual(model.typed_form(only(text), self.NOW.date()), "nest by Dec 28 12 PM")
+        self.assertEqual(edit("the nest by Dec 28 12 PM").due, dt.date(2026, 12, 28))
+        self.assertEqual(edit("nest by friday 12pm").due, dt.date(2027, 1, 1))
+        for due in ("2026-12-20", "2028-01-01"):  # late, and more than a year away
+            t = only(text.replace("2026-12-28", due))
+            self.assertEqual(model.parse_typed(model.typed_form(t, self.NOW.date()), self.NOW), t)
 
 
 class DailyTests(unittest.TestCase):
@@ -101,7 +151,7 @@ class WeekdayTests(unittest.TestCase):
             t = model.parse_typed(f"teeth (by 11am) {rep}", self.at(self.SAT, 9))
             self.assertEqual((t.label, t.repeat, t.due), ("teeth", "weekdays", self.MON), rep)
             self.assertEqual(model.parse_timed(t.render()), t)
-            self.assertEqual(model.typed_form(t), "teeth by 11 AM weekdays")
+            self.assertEqual(model.typed_form(t, self.SAT), "teeth by 11 AM weekdays")
         self.assertEqual(model.parse_typed("x by 11am weekdays", self.at(self.FRI, 15)).due, self.MON)
 
     def text(self, due):

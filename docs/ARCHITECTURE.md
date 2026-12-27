@@ -320,6 +320,7 @@ and stores the answer in settings (`--file` overrides are never persisted).
 
 - Fork: a text can't have two items at the same time of day with different repeats (text + time is the
   identity). Mon-Fri plus Sat-Sun at the same time is simply a daily item.
+  Likewise a one-time item can't be added for two dates at the same time of day.
 - Fork: choosing the file (first run, *Change backing file…*) and *Open* still touch the disk on the Tk
   thread, so they can stall if the NAS is down.
 - Fork: not tested on macOS.

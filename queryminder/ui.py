@@ -1411,7 +1411,10 @@ class App:
 
         def message() -> str:
             typed = model.parse_typed(text, dt.datetime.now())
-            when = f" · {typed.repeat} by {model.short_time(typed.time)}" if typed else ""
+            when = ""
+            if typed and result[0] != "exists":
+                day = "" if typed.due == dt.date.today() else f"{_short_date(typed.due)} "
+                when = f" · {typed.repeat} by {day}{model.short_time(typed.time)}"
             return {
                 "exists": "already in Today",
                 "unchecked": "reopened",
@@ -1461,8 +1464,8 @@ class App:
             self.edit(lambda t: model.rename_item(t, item.section, item.text, value, dt.datetime.now()), "edited")
             return True
 
-        initial = model.typed_form(item.timed) if item.timed else item.text
-        hint = "Enter saves · Esc cancels" + (" · add \"by 11am\" to set a time" if item.section == TODAY else "")
+        initial = model.typed_form(item.timed, dt.date.today()) if item.timed else item.text
+        hint = "Enter saves · Esc cancels" + (" · add \"by 11am\" or \"by monday 3pm\"" if item.section == TODAY else "")
         self.inline_field(item, initial, submit, hint)
 
     def pick_date(self, item: TodoItem) -> None:

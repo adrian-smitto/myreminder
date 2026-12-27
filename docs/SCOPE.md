@@ -201,6 +201,10 @@ Where these differ from the text above, these win.
     added, it starts on its next day. Only text typed in the app is interpreted, but these
     markers may also be written by hand (`📅` is filled in). Text + time identify the item, so
     "vitamin" can exist at two times.
+    A **day** may go before or after the time (`by monday 12pm`, `by 3pm on jan 5`, `1/5 3pm`,
+    `tomorrow noon`): the item is then one-time unless a repeat is typed too (it starts that day). A
+    weekday or date without year is the next one still ahead; `today` with a passed time is late at
+    once. A day without a time means 23:59, only for clear forms (`friday`, `jan 5`, not `sun`, `1/2`).
 17. **Order.** Overdue and upcoming deadlines first, then the other items in file order. Timed items
     can't be dragged, moved to Rest or snoozed.
 18. **Ticking a daily item** leaves it in Today and moves `📅` forward: to the next day it

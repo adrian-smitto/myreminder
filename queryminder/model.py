@@ -55,13 +55,15 @@ TIMED_RE = re.compile(
     rf"(?:\s*{DUE}\s*(?P<due>\d{{4}}-\d{{2}}-\d{{2}}))?"
     rf"(?:\s*{DONE_MARKER}\s*(?P<last>\d{{4}}-\d{{2}}-\d{{2}}))?\s*$"
 )
-# What the user types: "exercise by 11am", "exercise - (by 11:30 pm)", "call bank by 15:00 once"
-TYPED_TIME_RE = re.compile(
-    r"^(?P<label>.+?)[\s\-–—,]*[\s(]by\s+"
-    r"(?:(?P<h>\d{1,2})(?::(?P<m>[0-5]\d))?\s*(?P<ap>[ap])\.?m\.?|(?P<h24>[01]?\d|2[0-3]):(?P<m24>[0-5]\d)|(?P<word>noon|midnight))"
-    r"\s*\)?(?:\s*,?\s*(?P<rep>daily|every\s?day|once|(?P<week>(?:every\s+)?weekdays?|mon(?:day)?\s*(?:-|–|to)\s*fri(?:day)?)))?\s*\)?$",
-    re.IGNORECASE,
+# What the user types: "exercise by 11am", "exercise - (by 11:30 pm)", "call bank by monday 15:00"
+BY_RE = re.compile(r"^(?P<label>.*[^\s(\-–—,])[\s\-–—,(]*[\s(]by\s+(?P<body>.+)$", re.IGNORECASE)
+_TIME = (
+    r"(?:(?P<h>\d{1,2})(?::(?P<m>[0-5]\d))?\s*(?P<ap>[ap])\.?m\b\.?"
+    r"|(?P<h24>[01]?\d|2[0-3]):(?P<m24>[0-5]\d)|(?P<word>noon|midnight))"
 )
+_REPEAT = r"(?P<rep>daily|every\s?day|once|(?P<week>(?:every\s+)?weekdays?|mon(?:day)?\s*(?:-|–|to)\s*fri(?:day)?))"
+MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+          "november", "december"]
 
 
 class TodoError(Exception):
@@ -262,28 +264,100 @@ def parse_timed(text: str) -> Timed | None:
     )
 
 
+def _cut(pattern: str, body: str) -> tuple[re.Match | None, str]:
+    """Find ``pattern`` at the end or start of ``body``; returns the match and what is left."""
+    m = re.search(rf"(?:^|[\s,]){pattern}$", body) or re.match(rf"{pattern}(?=[\s,]|$)", body)
+    return (m, (body[: m.start()] + " " + body[m.end():]).strip(" ,")) if m else (None, body)
+
+
+def _parse_day(raw: str, now: dt.datetime, at: dt.time | None) -> dt.date | None:
+    """``monday``, ``tomorrow``, ``jan 5``, ``5 jan 2027``, ``1/5``, ``2027-01-05``: the next one
+    whose deadline is still ahead. Without a time (``at`` None) forms that are also ordinary
+    text are refused, such as "cut by 1/2" or "dry by sun"."""
+    s, today = " ".join(raw.replace(",", " ").split()), now.date()
+    if s in ("today", "tonight"):
+        return today
+    if s in ("tomorrow", "tmr"):
+        return today + dt.timedelta(days=1)
+    if re.fullmatch(r"\d{4}-\d{1,2}-\d{1,2}", s):
+        return parse_when(s, today)
+    passed = at is not None and now >= dt.datetime.combine(today, at)
+
+    after_today = s.startswith("next ")
+    name = s.removeprefix("next ")
+    for i, day in enumerate(_WEEKDAYS):
+        if name == day or (at and len(name) >= 3 and day.startswith(name)):
+            ahead = (i - today.weekday()) % 7
+            return today + dt.timedelta(days=7 if ahead == 0 and (passed or after_today) else ahead)
+
+    year = None
+    if m := re.fullmatch(r"([a-z]{3,})\.? (\d{1,2})(?:st|nd|rd|th)?(?: (\d{4}))?", s):
+        name, day, year = m.groups()
+    elif m := re.fullmatch(r"(\d{1,2})(?:st|nd|rd|th)? ([a-z]{3,})\.?(?: (\d{4}))?", s):
+        day, name, year = m.groups()
+    elif at and (m := re.fullmatch(r"(\d{1,2})/(\d{1,2})(?:/(\d{4}))?", s)):
+        name, day, year = m.groups()
+    else:
+        return None
+    if name.isdigit():
+        month = int(name)
+    else:
+        month = next((i for i, full in enumerate(MONTHS, 1) if full.startswith(name) or name == "sept" == full[:4]), 0)
+    for y in [int(year)] if year else range(today.year, today.year + 9):  # 9: Feb 29
+        try:
+            d = dt.date(y, month, int(day))
+        except ValueError:
+            continue
+        if year or d > today or (d == today and not passed):
+            return d
+    return None
+
+
+def _parse_typed(raw: str, now: dt.datetime, daily: bool) -> tuple[Timed | None, bool]:
+    """``parse_typed`` plus whether a day was typed."""
+    none = (None, False)
+    m = BY_RE.match(" ".join(raw.split()))
+    if not m:
+        return none
+    label = m.group("label")
+    body = " ".join(re.sub(r"[()]", " ", m.group("body").lower()).split())
+    rep, body = _cut(_REPEAT, body)
+    clock, body = _cut(_TIME, body)
+    at = None
+    if clock is None:
+        pass
+    elif clock.group("word"):
+        at = dt.time(12 if clock.group("word") == "noon" else 0)
+    elif clock.group("h24") is not None:
+        at = dt.time(int(clock.group("h24")), int(clock.group("m24")))
+    else:
+        h = int(clock.group("h"))
+        if not 1 <= h <= 12:
+            return none
+        at = dt.time(h % 12 + (12 if clock.group("ap") == "p" else 0), int(clock.group("m") or 0))
+    if at == dt.time(0):
+        at = dt.time(23, 59)  # "by midnight" means the end of the day, not its start
+    day = None
+    if body:
+        day = _parse_day(re.sub(r"^on | at$", "", body), now, at)
+        if day is None:
+            return none
+        at, daily = at or dt.time(23, 59), False
+    elif at is None:
+        return none
+    if rep:
+        daily = rep.group("rep") != "once"
+    t = Timed(label, at, daily, weekdays=bool(rep and rep.group("week")))
+    late = now >= dt.datetime.combine(now.date(), at)
+    return replace(t, due=t.first_day(day or now.date() + dt.timedelta(days=int(late)))), day is not None
+
+
 def parse_typed(raw: str, now: dt.datetime, daily: bool = True) -> Timed | None:
     """``exercise by 11am`` -> Timed. Repeats daily unless ``once`` is typed (``daily`` is the
-    default when neither is), or Monday to Friday with ``weekdays``. If the time already passed today, it starts tomorrow."""
-    m = TYPED_TIME_RE.match(" ".join(raw.split()))
-    if not m:
-        return None
-    if m.group("word"):
-        at = dt.time(12 if m.group("word").lower() == "noon" else 0)
-    elif m.group("h24") is not None:
-        at = dt.time(int(m.group("h24")), int(m.group("m24")))
-    else:
-        h = int(m.group("h"))
-        if not 1 <= h <= 12:
-            return None
-        at = dt.time(h % 12 + (12 if m.group("ap").lower() == "p" else 0), int(m.group("m") or 0))
-    if at == dt.time(0):
-        at = dt.time(23, 59)  # "by midnight" means the end of today, not its start
-    if m.group("rep"):
-        daily = m.group("rep").lower() != "once"
-    late = now >= dt.datetime.combine(now.date(), at)
-    t = Timed(m.group("label").rstrip(" -–—,("), at, daily, weekdays=bool(m.group("week")))
-    return replace(t, due=t.first_day(now.date() + dt.timedelta(days=int(late))))
+    default when neither is), or Monday to Friday with ``weekdays``. If the time already passed
+    today, it starts tomorrow. With a day (``by monday 12pm``, ``by 3pm jan 5``) it is for that
+    day only, unless a repeat is typed too; a day without a time means the end of that day."""
+    return _parse_typed(raw, now, daily)[0]
 
 
 def short_time(t: dt.time) -> str:
@@ -291,8 +365,12 @@ def short_time(t: dt.time) -> str:
     return f"{t.hour % 12 or 12}{f':{t.minute:02}' if t.minute else ''} {'PM' if t.hour >= 12 else 'AM'}"
 
 
-def typed_form(t: Timed) -> str:
+def typed_form(t: Timed, today: dt.date) -> str:
     """The inverse of ``parse_typed``, for the edit field."""
+    if not t.daily and t.due and t.due != today:
+        soon = today < t.due < today + dt.timedelta(days=300)
+        day = f"{t.due:%b} {t.due.day}" if soon else t.due.isoformat()
+        return f"{t.label} by {day} {short_time(t.time)}"
     return f"{t.label} by {short_time(t.time)}{'' if t.repeat == 'daily' else ' ' + t.repeat}"
 
 
@@ -716,9 +794,10 @@ def rename_item(text: str, section: str, old: str, new: str, now: dt.datetime | 
     start, _end = _find_pending(lines, section, old)
     if section == TODAY and now:
         before = parse_timed(_item_text(lines[start]))
-        typed = parse_typed(new, now, daily=before.daily if before else True)
+        typed, day_typed = _parse_typed(new, now, daily=before.daily if before else True)
         if typed:
-            if before and (typed.time == before.time or before.done_today(now)):
+            same = before and typed.time == before.time and (before.daily or before.due == now.date())
+            if before and not day_typed and (same or before.done_today(now)):
                 typed = replace(typed, due=before.due, last=before.last)
                 if typed.repeat != before.repeat:
                     typed = _reschedule(typed, now)

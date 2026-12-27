@@ -26,10 +26,14 @@ End the item with `by` and a time, in the add field or with right-click → *Edi
 | `exercise by 11am` | every day |
 | `take vitamin (by 9:30pm) mon-fri` | Monday to Friday (also `weekdays`) |
 | `call bank by 15:00 once` | one time only |
+| `move nest by monday 12pm` | one time, on that day |
+| `renew passport by jan 5 3pm` | one time, on that date (also `1/5 3pm`, `2027-01-05 3pm`) |
+| `pay rent by friday` | one time, by the end of that day |
 
 - `noon` and `midnight` (end of the day) work too. `by 9` doesn't: it could be AM or PM, so the item is
   added without a time.
-- If the time already passed today, the item starts on its next day. Upcoming items are greyed out.
+- Days: `today`, `tomorrow`, `monday` or `mon` (the next one), or a date; before or after the time.
+- If the time already passed today, an item without a day starts on its next day. Upcoming items are greyed out.
 - Right-click a timed item to change how it repeats or to remove its time. Timed items are sorted by
   deadline and can't be dragged, snoozed or moved to Rest.
 - Ticking an item missed on an earlier day leaves today's deadline open if it is still to come.
