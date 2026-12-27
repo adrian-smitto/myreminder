@@ -112,6 +112,9 @@ Dependency direction: `ui → model, store, skins, settings, monitors, datepicke
   before replacing the file, for editors that don't know the lock.
 - **Flashing** (`App.flash`): recolours widgets and records what it changed, restoring only values
   nobody else changed since. Entries and the date picker are left alone.
+- **Size**: the Today list is a canvas (`items_canvas`) like Rest's; `fit_items()` sets its height from
+  `list_h` or the content, capped by the monitor. The grip previews by resizing the canvases, and
+  `set_size()` rebuilds the card on release. Settings `width` / `list_h` are in unscaled px.
 - **Position**: `positions` in settings maps `monitors.layout_key()` to x, y. Automatic moves are not saved.
 
 ## File handling (`store.py`)

@@ -7,6 +7,8 @@ A fork of [Queryminder](https://github.com/diegogarber/queryminder) by Diego Gar
 - **Nagging**: from the deadline on, the whole card (or the minimized tile) flashes until you mark the
   item done. There is no snooze, and a missed day stays overdue.
 - **Shared file**: several computers can use one `.md` file on a NAS.
+- **Adjustable size**: drag the bottom-right corner. Items that don't fit scroll with the mouse wheel.
+  Double-click the corner (or right-click → *Automatic size*) to fit the card to the list again.
 - **Position per monitor setup**: the card returns to its place when a monitor comes back.
 - **Retro paper (dark)** skin.
 

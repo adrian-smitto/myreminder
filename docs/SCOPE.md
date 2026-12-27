@@ -214,6 +214,11 @@ Where these differ from the text above, these win.
     reported as not saved. Done-today rows include items other devices completed (`✅` date).
 21. **Position per monitor arrangement**, saved only when the user moves or minimizes the card.
 
+22. **Size.** Dragging the bottom-right corner sets the card's width and the height of the Today list;
+    both are remembered per computer. Dragging sideways only keeps the automatic height, which grows
+    with the list up to the height of the monitor. Items that don't fit scroll (a thin bar on the right
+    shows it). Double-clicking the corner or right-click → *Automatic size* restores the default.
+
 ## Out of scope (v1)
 
 - Reordering items within a section; editing sub-items; drag-and-drop.

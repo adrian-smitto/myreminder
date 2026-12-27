@@ -36,6 +36,7 @@ PLACEHOLDER = "add item…  e.g. exercise by 11am"
 FLASH_MS = 600  # overdue flashing: colour swap interval (keep well under 3 flashes per second)
 OFFLINE_AFTER = 4.0  # s without an answer from the file's disk / NAS
 REST_MAX_H = 200  # px before the Rest list scrolls
+DEFAULT_WIDTH, MIN_WIDTH, MIN_LIST_H = 300, 220, 30  # card width / Today list height, unscaled px
 DATE_HINT = "pick a day · Enter / Esc"
 
 
@@ -70,6 +71,10 @@ def _short_date(d: dt.date) -> str:
     return label if (d.year, d.month) == (today.year, today.month) else f"{label} {d:%b}"
 
 
+def _descendants(w: tk.Widget) -> list[tk.Widget]:
+    return [w] + [d for c in w.winfo_children() for d in _descendants(c)]
+
+
 class _Missing(OSError):
     """The to-do file is gone although its folder can be reached."""
 
@@ -96,7 +101,11 @@ class App:
         if compat.IS_MAC:  # Aqua's default scale depends on the Tk version: pin it so fonts match px()
             root.tk.call("tk", "scaling", 96 / 72)
         self.s = max(1.0, root.winfo_fpixels("1i") / 96.0)  # DPI scale for pixel sizes
-        self.width = self.px(300)
+        # Size chosen with the corner grip (unscaled px). No list height = as tall as the items need.
+        width, list_h = settings.get("width"), settings.get("list_h")
+        self.width = self.px(max(MIN_WIDTH, width) if isinstance(width, int) else DEFAULT_WIDTH)
+        self._list_height: int | None = None  # as last rendered
+        self.list_h: int | None = self.px(max(MIN_LIST_H, list_h)) if isinstance(list_h, int) else None
 
         self.items: list[TodoItem] = []  # pending, shown first
         self.done_rows: list[DoneRow] = []  # done today, shown struck-through below
@@ -345,8 +354,27 @@ class App:
         )
         self.sec_stamp.pack(side="left", padx=(self.px(8), 0))
 
-        self.items_frame = tk.Frame(card, bg=sk.paper)
-        self.items_frame.pack(fill="x", padx=self.px(12), pady=(0, self.px(6)))
+        # Today's items live in a canvas so they can scroll; fit_items() sets its height.
+        self.items_area = area = tk.Frame(card, bg=sk.paper)
+        area.pack(fill="x", padx=(self.px(12), self.px(4)), pady=(0, self.px(6)))
+        self.items_canvas = canvas = tk.Canvas(
+            area, bg=sk.paper, highlightthickness=0, width=self.width - self.px(14), height=1,
+            yscrollincrement=self.px(10),
+        )
+        canvas.pack(fill="x", padx=(0, self.px(8)))
+        self.items_frame = tk.Frame(canvas, bg=sk.paper)
+        win = canvas.create_window(0, 0, window=self.items_frame, anchor="nw")
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(win, width=e.width))
+        self.items_frame.bind("<Configure>", lambda e: self.fit_items())
+        thumb = tk.Frame(area, bg=sk.muted, width=self.px(3))
+
+        def scrolled(first: str, last: str) -> None:
+            if float(first) <= 0 and float(last) >= 1:
+                thumb.place_forget()
+            else:
+                thumb.place(relx=1.0, rely=float(first), relheight=float(last) - float(first), anchor="ne")
+
+        canvas.configure(yscrollcommand=scrolled)
 
         # Rest: heading toggle + (when open) a scrollable list. Filled by render().
         self.rest_frame = tk.Frame(card, bg=sk.paper)
@@ -378,7 +406,8 @@ class App:
         self.bind_menu(plus)
 
         self.status_lbl = tk.Label(card, text="", bg=sk.paper, fg=sk.muted, font=self.f_tiny, anchor="e")
-        self.status_lbl.pack(fill="x", padx=self.px(10), pady=(0, self.px(4)))
+        self.status_lbl.pack(fill="x", padx=(self.px(10), self.px(18)), pady=(0, self.px(4)))
+        self.resize_grip(card)
 
         # --- minimized tile ------------------------------------------------
         self.tile = tk.Frame(
@@ -444,6 +473,100 @@ class App:
         if had_size:
             self.root.update_idletasks()
             self.root.geometry(f"+{right - self.root.winfo_width()}+{top}")
+
+    # ------------------------------------------------------------------ size
+
+    def fit_items(self) -> None:
+        """Height of the Today list: the user's, or what the items need, but never so tall
+        that the card can't fit on its monitor. What doesn't fit scrolls."""
+        canvas = self.items_canvas
+        need = self.items_frame.winfo_reqheight()
+        rest_of_card = self.card.winfo_reqheight() - canvas.winfo_reqheight() + self.px(8)
+        room = self.monitor_area().height - rest_of_card
+        height = max(self.px(MIN_LIST_H), min(self.list_h or need, room))
+        if int(canvas.cget("height")) != height:
+            canvas.configure(height=height)
+        canvas.configure(scrollregion=(0, 0, 0, max(need, height)))
+
+    def monitor_area(self) -> monitors.Rect:
+        """Work area of the monitor the card is on."""
+        x, y = self.root.winfo_x(), self.root.winfo_y()
+        win = monitors.Rect(x, y, x + max(1, self.root.winfo_width()), y + max(1, self.root.winfo_height()))
+        return max(self.current_monitors(), key=lambda m: win.intersection_area(m.work)).work
+
+    def resize_grip(self, card: tk.Widget) -> None:
+        """Bottom-right corner: drag to resize, double-click for the automatic size."""
+        sk, n = self.skin, self.px(14)
+        grip = tk.Canvas(card, width=n, height=n, bg=sk.paper, highlightthickness=0)
+        try:
+            grip.configure(cursor="bottom_right_corner" if compat.IS_MAC else "size_nw_se")
+        except tk.TclError:
+            pass
+        for i in (3, 7, 11):
+            d = self.px(i)
+            grip.create_line(n - d, n - 1, n - 1, n - d, fill=sk.muted, width=max(1, self.px(1)))
+        grip.place(relx=1.0, rely=1.0, anchor="se")
+
+        def press(e):
+            if self.editing or self.busy:
+                return
+            area = self.monitor_area()
+            # _drag also pauses the monitor checks meanwhile
+            self._drag = {
+                "x": e.x_root, "y": e.y_root, "w": self.width, "h": int(self.items_canvas.cget("height")),
+                "max_w": area.width - self.px(40), "size": None,
+            }
+
+        def motion(e):
+            st = self._drag
+            if not st or "max_w" not in st:
+                return
+            dx, dy = e.x_root - st["x"], e.y_root - st["y"]
+            if st["size"] is None and abs(dx) + abs(dy) <= 3:
+                return
+            width = max(self.px(MIN_WIDTH), min(st["w"] + dx, st["max_w"]))
+            # Dragging sideways only keeps the automatic height.
+            list_h = max(self.px(MIN_LIST_H), st["h"] + dy) if abs(dy) > self.px(8) or st["size"] and st["size"][1] else None
+            st["size"] = (width, list_h)
+            # Cheap preview; the text is wrapped again on release.
+            if list_h:
+                self.list_h = list_h
+                self.fit_items()
+            for c in card.winfo_children():
+                if isinstance(c, tk.Canvas) and c is not grip:  # the separator lines set the card's width
+                    c.configure(width=width)
+            self.items_canvas.configure(width=width - self.px(14))
+            for c in self.rest_frame.winfo_children():
+                if isinstance(c, tk.Canvas):
+                    c.configure(width=width - self.px(14))
+
+        def release(e):
+            st, self._drag = self._drag, None
+            if st and st.get("size"):
+                self.set_size(st["size"][0], st["size"][1] or self.list_h)
+
+        grip.bind("<ButtonPress-1>", press)
+        grip.bind("<B1-Motion>", motion)
+        grip.bind("<ButtonRelease-1>", release)
+        grip.bind("<Double-Button-1>", lambda e: self.reset_size())
+        self.bind_menu(grip)
+
+    def set_size(self, width: int, list_h: int | None) -> None:
+        self.width, self.list_h = width, list_h
+        self.settings["width"] = round(width / self.s)
+        self.settings["list_h"] = round(list_h / self.s) if list_h else None
+        typed = "" if self.entry.cget("fg") == self.skin.muted else self.entry.get()
+        self.build()
+        if typed:
+            self._entry_focus_in()
+            self.entry.insert(0, typed)
+        self.ensure_on_screen(full=True)
+        self.remember_position()
+        self.save_settings()
+
+    def reset_size(self) -> None:
+        if not self.editing and not self.busy:
+            self.set_size(self.px(DEFAULT_WIDTH), None)
 
     def dotted_rule(self, parent: tk.Widget) -> None:
         sk = self.skin
@@ -694,7 +817,14 @@ class App:
             self.item_row(self.items_frame, item)
         for row in today_done:
             self.item_row(self.items_frame, row.item, done_row=row)
+        self.bind_wheel(self.items_canvas, [self.items_canvas, *_descendants(self.items_frame)])
         self.render_rest()
+        self.root.update_idletasks()
+        self.fit_items()
+        height, before = int(self.items_canvas.cget("height")), self._list_height
+        self._list_height = height
+        if before is not None and height > before and not self.minimized:
+            self.ensure_on_screen(full=True)  # the list grew: don't run off the bottom
 
     def render_rest(self) -> None:
         """``REST (n) ▸`` toggle and, when open, the Rest items in a scroll area."""
@@ -729,29 +859,37 @@ class App:
         h = inner.winfo_reqheight()
         canvas.configure(height=min(h, self.px(REST_MAX_H)), scrollregion=(0, 0, 0, h))
         canvas.bind("<Configure>", lambda e: canvas.itemconfigure(win, width=e.width))
-        if h > self.px(REST_MAX_H):
-            def wheel(e):
-                canvas.yview_scroll(compat.wheel_units(e.delta), "units")
-                return "break"
+        self.bind_wheel(canvas, widgets)
 
-            leftover = [0.0]  # trackpad pixels not yet worth a whole scroll unit
+    def bind_wheel(self, canvas: tk.Canvas, widgets: list[tk.Widget]) -> None:
+        """Scroll ``canvas`` with the wheel / trackpad over ``widgets``, if anything is cut off."""
 
-            def touchpad(e):  # Tk 9 reports trackpads separately, in pixels
-                dy = float(self.root.tk.splitlist(self.root.tk.call("tk::PreciseScrollDeltas", e.delta))[1])
-                step = self.px(10)
-                units = int((leftover[0] + dy) / step)
-                leftover[0] += dy - units * step
-                if units:
-                    canvas.yview_scroll(-units, "units")
-                return "break"
+        def scroll(units: int) -> None:
+            if canvas.yview() != (0.0, 1.0):
+                canvas.yview_scroll(units, "units")
 
-            for w in widgets:
-                w.bind("<MouseWheel>", wheel)
-                if compat.IS_MAC:
-                    try:
-                        w.bind("<TouchpadScroll>", touchpad)
-                    except tk.TclError:  # Tk 8.6 has no such event; flicks arrive as <MouseWheel>
-                        break
+        def wheel(e):
+            scroll(compat.wheel_units(e.delta))
+            return "break"
+
+        leftover = [0.0]  # trackpad pixels not yet worth a whole scroll unit
+
+        def touchpad(e):  # Tk 9 reports trackpads separately, in pixels
+            dy = float(self.root.tk.splitlist(self.root.tk.call("tk::PreciseScrollDeltas", e.delta))[1])
+            step = self.px(10)
+            units = int((leftover[0] + dy) / step)
+            leftover[0] += dy - units * step
+            if units:
+                scroll(-units)
+            return "break"
+
+        for w in widgets:
+            w.bind("<MouseWheel>", wheel)
+            if compat.IS_MAC:
+                try:
+                    w.bind("<TouchpadScroll>", touchpad)
+                except tk.TclError:  # Tk 8.6 has no such event; flicks arrive as <MouseWheel>
+                    pass
 
     def item_row(self, parent: tk.Widget, item: TodoItem, done_row: DoneRow | None = None) -> list[tk.Widget]:
         """A pending item (click = complete) or, with ``done_row``, a done one (click = undo).
@@ -1360,7 +1498,7 @@ class App:
             marked=item.scheduled, on_pick=close, on_cancel=lambda: close(None),
             on_error=lambda msg: self.set_status(msg, error=True),
         )
-        anchor = self.items_frame if item.section == TODAY else self.rest_frame
+        anchor = self.items_area if item.section == TODAY else self.rest_frame
         cal.pack(fill="x", padx=self.px(12), pady=(self.px(2), self.px(6)), after=anchor)
         self.set_status(DATE_HINT, sticky=True)
         self.ensure_on_screen(full=True)  # the card grew: keep the picker visible
@@ -1509,6 +1647,7 @@ class App:
                 label=s.label, value=s.key, variable=self._skin_var, command=lambda k=s.key: self.set_skin(k)
             )
         menu.add_cascade(label="Skins", menu=skins)
+        menu.add_command(label="Automatic size", command=self.reset_size)
         menu.add_command(label="Reload now", command=self.load)
         menu.add_command(label=f"Open {self.file.path.name}", command=self.open_file)
         menu.add_command(label="Change backing file…", command=self.change_file)
