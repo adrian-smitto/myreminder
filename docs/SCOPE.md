@@ -65,7 +65,7 @@ Reopening an item from Done strips the date.
    Items can also be completed from Rest (see 9); those stay visible
    struck-through at the bottom of the Rest list (not in Today's list or
    count).
-6. **Right-click → Skins**: Retro paper (default), Dalek, TARDIS, Green
+6. **Right-click → Skins**: Retro paper (default), Retro paper (dark), Dalek, TARDIS, Green
    terminal, Sticky note, Star Trek (LCARS), Domo-kun, French bulldog. The
    choice is remembered.
 7. **Right-click → Exit**.
