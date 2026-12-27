@@ -90,6 +90,41 @@ class DailyTests(unittest.TestCase):
         self.assertEqual(state, {"vitamin ⏰ 11:00": True, "vitamin ⏰ 21:00": False})
 
 
+class WeekdayTests(unittest.TestCase):
+    FRI, SAT, MON = dt.date(2026, 12, 25), dt.date(2026, 12, 26), dt.date(2026, 12, 28)
+
+    def at(self, day, hour):
+        return dt.datetime.combine(day, dt.time(hour))
+
+    def test_typed(self):
+        for rep in ("weekdays", "every weekday", "mon-fri", "Monday to Friday"):
+            t = model.parse_typed(f"teeth (by 11am) {rep}", self.at(self.SAT, 9))
+            self.assertEqual((t.label, t.repeat, t.due), ("teeth", "weekdays", self.MON), rep)
+            self.assertEqual(model.parse_timed(t.render()), t)
+            self.assertEqual(model.typed_form(t), "teeth by 11 AM weekdays")
+        self.assertEqual(model.parse_typed("x by 11am weekdays", self.at(self.FRI, 15)).due, self.MON)
+
+    def text(self, due):
+        return f"## Today\n- [ ] teeth ⏰ 11:00 🔁 every weekday 📅 {due}\n## Done\n"
+
+    def test_weekend_is_skipped(self):
+        t = only(model.complete_daily(self.text(self.FRI), "teeth ⏰ 11:00", self.at(self.FRI, 9)))
+        self.assertEqual(t.due, self.MON)
+        self.assertFalse(t.overdue(self.at(self.SAT, 20)))
+        self.assertTrue(t.overdue(self.at(self.MON, 11)))
+
+    def test_missed_friday_ticked_on_saturday_morning(self):
+        self.assertTrue(only(self.text(self.FRI)).overdue(self.at(self.SAT, 9)))
+        t = only(model.complete_daily(self.text(self.FRI), "teeth ⏰ 11:00", self.at(self.SAT, 9)))
+        self.assertEqual(t.due, self.MON)
+
+    def test_change_repeat(self):
+        text = self.text(self.SAT).replace("every weekday", "every day")
+        self.assertEqual(only(model.set_repeat(text, "teeth ⏰ 11:00", "weekdays", self.SAT)).due, self.MON)
+        late = self.text(self.FRI)
+        self.assertEqual(only(model.set_repeat(late, "teeth ⏰ 11:00", "daily", self.SAT)).due, self.FRI)
+
+
 class EditTests(unittest.TestCase):
     def test_one_time_item_done_seen_by_other_devices_and_readded(self):
         text, _, _ = model.add_to_today(EMPTY, "call bank by 11am once", (), AM10)

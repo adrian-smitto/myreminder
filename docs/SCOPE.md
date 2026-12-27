@@ -194,15 +194,16 @@ Reopening an item from Done strips the date.
 Where these differ from the text above, these win.
 
 16. **Deadlines.** Typing `<text> by <time>` in the add or edit field (`11am`, `11:30 pm`, `21:00`,
-    `noon`, `midnight` = 23:59; optional dash / parentheses; optional `daily` or `once`, default
-    daily) stores `- [ ] exercise ⏰ 11:00 🔁 every day 📅 2026-12-24`. `📅` is the day of the next
+    `noon`, `midnight` = 23:59; optional dash / parentheses; optional `daily`, `weekdays` / `mon-fri`
+    (stored as `🔁 every weekday`, Monday to Friday) or `once`, default daily) stores `- [ ] exercise ⏰ 11:00 🔁 every day 📅 2026-12-24`. `📅` is the day of the next
     open deadline; `✅` after it is the day a daily item was last ticked. If the time already passed
     when it is added, it starts tomorrow. Only text typed in the app is interpreted, but these
     markers may also be written by hand (`📅` is filled in). Text + time identify the item, so
     "vitamin" can exist at two times.
 17. **Order.** Overdue and upcoming deadlines first, then the other items in file order. Timed items
     can't be dragged, moved to Rest or snoozed.
-18. **Ticking a daily item** leaves it in Today and moves `📅` forward: to tomorrow, or to today if
+18. **Ticking a daily item** leaves it in Today and moves `📅` forward: to the next day it
+    applies to, or to today if
     only an earlier day was missed and today's deadline is still to come. Nothing resets at midnight.
     One-time items go to Done as usual.
 19. **Flashing.** From the deadline on, the card or tile swaps colours every 0.6 s until nothing is
@@ -215,7 +216,7 @@ Where these differ from the text above, these win.
 ## Out of scope (v1)
 
 - Reordering items within a section; editing sub-items; drag-and-drop.
-- Recurrence other than daily; system notifications, sounds.
+- Recurrence other than daily / Monday to Friday; system notifications, sounds.
 - Multiple lists or files at once, sync of its own.
 - Taskbar / Alt-Tab presence (it is a borderless widget; exit via right-click).
 - Installer. It is run from source with the system Python.

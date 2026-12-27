@@ -4,7 +4,7 @@ A fork of [Queryminder](https://github.com/diegogarber/queryminder) by Diego Gar
 **daily list with deadlines** that several computers share. What it adds:
 
 - **Deadlines**: type `exercise by 11am` or `take vitamin (by 9pm)`. It repeats every day; end with
-  `once` for a single time. If the time already passed today, it starts tomorrow.
+  `weekdays` for Monday to Friday, or `once` for a single time. If the time already passed today, it starts tomorrow.
 - **Nagging**: from the deadline on, the whole card (or the minimized tile) flashes until you mark the
   item done. There is no snooze, and a missed day stays overdue. Right-click an item to make it one
   time only or to remove its time.

@@ -1273,7 +1273,7 @@ class App:
 
         def message() -> str:
             typed = model.parse_typed(text, dt.datetime.now())
-            when = f" · {'daily' if typed.daily else 'once'} by {model.short_time(typed.time)}" if typed else ""
+            when = f" · {typed.repeat} by {model.short_time(typed.time)}" if typed else ""
             return {
                 "exists": "already in Today",
                 "unchecked": "reopened",
@@ -1527,10 +1527,12 @@ class App:
         menu.add_command(label=_clip(item.text, 36), state="disabled")
         timed = item.timed
         if timed is not None:  # deadlines can't be snoozed or parked: that is the point of them
-            menu.add_command(
-                label="Make it one time only" if timed.daily else "Repeat every day",
-                command=lambda: self.edit(lambda t: model.set_daily(t, item.text, not timed.daily), "changed"),
-            )
+            for repeat, label in (
+                ("daily", "Repeat every day"), ("weekdays", "Repeat Monday to Friday"), ("once", "One time only")
+            ):
+                if repeat != timed.repeat:
+                    menu.add_command(label=label, command=lambda r=repeat: self.edit(
+                        lambda t: model.set_repeat(t, item.text, r, dt.date.today()), "changed"))
             menu.add_command(
                 label=f"Remove time (by {model.short_time(timed.time)})",
                 command=lambda: self.edit(lambda t: model.clear_time(t, item.text), "time removed"),

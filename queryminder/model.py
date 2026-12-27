@@ -51,7 +51,7 @@ MARKER_RE = re.compile(r"^(?P<text>.*?)\s*\u23f3\s*(?P<date>\d{4}-\d{2}-\d{2})\s
 CLOCK, REPEAT, DUE = "\u23f0", "\U0001f501", "\U0001f4c5"  # ⏰ 🔁 📅
 TIMED_RE = re.compile(
     rf"^(?P<label>.*?)\s*{CLOCK}\s*(?P<h>[01]?\d|2[0-3]):(?P<m>[0-5]\d)"
-    rf"(?P<daily>\s*{REPEAT}\s*(?:every day|daily))?"
+    rf"(?P<daily>\s*{REPEAT}\s*(?:every day|daily|(?P<week>every weekday)))?"
     rf"(?:\s*{DUE}\s*(?P<due>\d{{4}}-\d{{2}}-\d{{2}}))?"
     rf"(?:\s*{DONE_MARKER}\s*(?P<last>\d{{4}}-\d{{2}}-\d{{2}}))?\s*$"
 )
@@ -59,7 +59,7 @@ TIMED_RE = re.compile(
 TYPED_TIME_RE = re.compile(
     r"^(?P<label>.+?)[\s\-–—,]*[\s(]by\s+"
     r"(?:(?P<h>\d{1,2})(?::(?P<m>[0-5]\d))?\s*(?P<ap>[ap])\.?m\.?|(?P<h24>[01]?\d|2[0-3]):(?P<m24>[0-5]\d)|(?P<word>noon|midnight))"
-    r"\s*\)?(?:\s*,?\s*(?P<rep>daily|every\s?day|once))?\s*\)?$",
+    r"\s*\)?(?:\s*,?\s*(?P<rep>daily|every\s?day|once|(?P<week>(?:every\s+)?weekdays?|mon(?:day)?\s*(?:-|–|to)\s*fri(?:day)?)))?\s*\)?$",
     re.IGNORECASE,
 )
 
@@ -83,6 +83,16 @@ class Timed:
     daily: bool
     due: dt.date | None = None  # day of the next open deadline; None = not stamped yet
     last: dt.date | None = None  # day a daily item was last ticked
+    weekdays: bool = False  # daily items only: Monday to Friday
+
+    def first_day(self, day: dt.date) -> dt.date:
+        """``day``, or the following Monday if this item skips weekends."""
+        skip = 7 - day.weekday() if self.weekdays and day.weekday() >= 5 else 0
+        return day + dt.timedelta(days=skip)
+
+    @property
+    def repeat(self) -> str:
+        return "once" if not self.daily else "weekdays" if self.weekdays else "daily"
 
     @property
     def text(self) -> str:
@@ -90,7 +100,7 @@ class Timed:
         return f"{self.label} {CLOCK} {self.time:%H:%M}"
 
     def render(self) -> str:
-        out = self.text + (f" {REPEAT} every day" if self.daily else "")
+        out = self.text + (f" {REPEAT} every {'weekday' if self.weekdays else 'day'}" if self.daily else "")
         if self.due:
             out += f" {DUE} {self.due.isoformat()}"
         if self.daily and self.last:
@@ -248,13 +258,13 @@ def parse_timed(text: str) -> Timed | None:
         return None
     return Timed(
         m.group("label"), dt.time(int(m.group("h")), int(m.group("m"))), bool(m.group("daily")),
-        _iso(m.group("due")), _iso(m.group("last")),
+        _iso(m.group("due")), _iso(m.group("last")), bool(m.group("week")),
     )
 
 
 def parse_typed(raw: str, now: dt.datetime, daily: bool = True) -> Timed | None:
     """``exercise by 11am`` -> Timed. Repeats daily unless ``once`` is typed (``daily`` is the
-    default when neither is). If the time already passed today, it starts tomorrow."""
+    default when neither is), or Monday to Friday with ``weekdays``. If the time already passed today, it starts tomorrow."""
     m = TYPED_TIME_RE.match(" ".join(raw.split()))
     if not m:
         return None
@@ -272,7 +282,8 @@ def parse_typed(raw: str, now: dt.datetime, daily: bool = True) -> Timed | None:
     if m.group("rep"):
         daily = m.group("rep").lower() != "once"
     late = now >= dt.datetime.combine(now.date(), at)
-    return Timed(m.group("label").rstrip(" -–—,("), at, daily, now.date() + dt.timedelta(days=int(late)))
+    t = Timed(m.group("label").rstrip(" -–—,("), at, daily, weekdays=bool(m.group("week")))
+    return replace(t, due=t.first_day(now.date() + dt.timedelta(days=int(late))))
 
 
 def short_time(t: dt.time) -> str:
@@ -282,7 +293,7 @@ def short_time(t: dt.time) -> str:
 
 def typed_form(t: Timed) -> str:
     """The inverse of ``parse_typed``, for the edit field."""
-    return f"{t.label} by {short_time(t.time)}{'' if t.daily else ' once'}"
+    return f"{t.label} by {short_time(t.time)}{'' if t.repeat == 'daily' else ' ' + t.repeat}"
 
 
 def _display_text(line: str, section: str) -> str:
@@ -621,9 +632,9 @@ def _ticked(t: Timed, now: dt.datetime) -> Timed:
     if t.upcoming(now):
         return t  # already ticked, e.g. on another device
     today = now.date()
-    if t.due is not None and t.due < today and now < dt.datetime.combine(today, t.time):
+    if t.due is not None and t.due < today == t.first_day(today) and now < dt.datetime.combine(today, t.time):
         return replace(t, due=today, last=t.due)  # an earlier day's; today's is still to come
-    return replace(t, due=today + dt.timedelta(days=1), last=today)
+    return replace(t, due=t.first_day(today + dt.timedelta(days=1)), last=today)
 
 
 def complete_daily(text: str, item_text: str, now: dt.datetime) -> str:
@@ -637,8 +648,14 @@ def reopen_daily(text: str, item_text: str, due: dt.date) -> str:
     return _set_timed(text, item_text, lambda t: replace(t, due=due, last=None).render())
 
 
-def set_daily(text: str, item_text: str, daily: bool) -> str:
-    return _set_timed(text, item_text, lambda t: replace(t, daily=daily).render())
+def set_repeat(text: str, item_text: str, repeat: str, today: dt.date) -> str:
+    """``repeat``: ``daily``, ``weekdays`` or ``once``. An overdue deadline stays overdue."""
+
+    def change(t: Timed) -> str:
+        t = replace(t, daily=repeat != "once", weekdays=repeat == "weekdays")
+        return (replace(t, due=t.first_day(t.due)) if t.due and t.due >= today else t).render()
+
+    return _set_timed(text, item_text, change)
 
 
 def clear_time(text: str, item_text: str) -> str:
@@ -656,7 +673,7 @@ def settle_timed(text: str, now: dt.datetime) -> str:
         t = parse_timed(_item_text(lines[start]))
         if t is None:
             continue
-        new, mark = t if t.due else replace(t, due=now.date()), None
+        new, mark = t if t.due else replace(t, due=t.first_day(now.date())), None
         if t.daily and _item_done(lines[start]):
             new, mark = _ticked(new, now), " "
         if new != t or mark:
