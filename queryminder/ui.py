@@ -21,7 +21,7 @@ import tkinter.font as tkfont
 from dataclasses import dataclass
 from typing import Callable
 
-from . import compat, macos, model, monitors, picker, settings as settings_mod
+from . import compat, macos, model, monitors, picker, settings as settings_mod, taskbar
 from .datepicker import DatePicker
 from .model import REST, TODAY, Completion, TodoError, TodoItem
 from .skins import ANIMATIONS, MASCOTS, SKINS, Frame, Skin, get_skin
@@ -34,6 +34,8 @@ TOPMOST_EVERY = 5  # polls
 COMPLETE_DELAY_MS = 450  # strike-through animation before the item moves
 PLACEHOLDER = "add item…  e.g. exercise by 11am"
 FLASH_MS = 600  # overdue flashing: colour swap interval (keep well under 3 flashes per second)
+STRIP_MS = 100  # how often the taskbar strip checks that it is still on top
+STRIP_WIDTH, STRIP_GAP = 560, 110  # px; the gap leaves room for the clock
 OFFLINE_AFTER = 4.0  # s without an answer from the file's disk / NAS
 REST_MAX_H = 200  # px before the Rest list scrolls
 DEFAULT_WIDTH, MIN_WIDTH, MIN_LIST_H = 300, 220, 30  # card width / Today list height, unscaled px
@@ -122,6 +124,14 @@ class App:
         self.loaded = False  # the file was read at least once (keep showing it while offline)
         self.offline = False
         self.worker = Worker()
+        # Taskbar strip (Windows): replaces the tile. See the "taskbar strip" section.
+        self.strip: tk.Toplevel | None = None
+        self._bar: taskbar.Taskbar | None = None
+        self._strip_hwnd = 0
+        self._strip_hidden = False
+        self._strip_ticks = 0
+        self._strip_drag: dict | None = None
+        self._card_moved = False  # dragged away from its place above the strip
         self._flash_saved: list[tuple[tk.Widget, str, str, str]] | None = None  # (widget, option, normal, flashed)
         self._last_daily: tuple[str, dt.date] | None = None  # latest daily tick, for Undo
         self.hidden_done: set[str] = self._load_hidden()  # done rows hidden today by "Clean done items"
@@ -187,6 +197,7 @@ class App:
         root.after(POLL_MS, self.poll)
         root.after(FLASH_MS, self.flash)
         self.drain()
+        self.strip_tick()
 
     # ------------------------------------------------------------------ helpers
 
@@ -220,7 +231,7 @@ class App:
         full=False: only rescue it if it can no longer be grabbed (periodic check,
         so a window the user parks half off-screen is left alone).
         """
-        if self._drag or self._menu_open:
+        if self._drag or self._menu_open or (self.strip and self.minimized):
             return
         self.root.update_idletasks()
         x, y = self.root.winfo_x(), self.root.winfo_y()
@@ -245,6 +256,8 @@ class App:
     def remember_position(self) -> None:
         """Only called when the user placed the card, never for an automatic rescue: that way
         it returns to its spot when an unplugged monitor comes back."""
+        if self.strip:
+            return  # the card opens above the strip, not at its own position
         self.root.update_idletasks()
         x, y = self.root.winfo_x(), self.root.winfo_y()
         key = monitors.layout_key(self.current_monitors())
@@ -263,6 +276,8 @@ class App:
             self.ensure_on_screen(full=False)
             return
         self._layout_key = key
+        if self.strip:
+            return  # strip_tick() follows the taskbar
         pos = self.saved_position(key)
         if pos:
             self.root.geometry(f"+{pos[0]}+{pos[1]}")
@@ -451,6 +466,8 @@ class App:
         self.rendered: tuple | None = None
         self.editing = False
         self.layout()
+        if self.strip:
+            self.fill_strip()
         self.render()
         self.set_status(self.status, self.status_is_error, sticky=True)
         self.schedule_anim()
@@ -464,9 +481,9 @@ class App:
 
         self.card.pack_forget()
         self.tile.pack_forget()
-        target = self.tile if self.minimized else self.card
+        target = self.tile if self.minimized and not self.strip else self.card
         target.pack(padx=(0, self.px(10)), pady=(self.px(8), 0))
-        self.min_btn.configure(text="+" if self.minimized else "–")
+        self.min_btn.configure(text="+" if target is self.tile else "–")
         self.min_btn.place(relx=1.0, x=0, y=self.px(14), anchor="ne")
         self.min_btn.lift()
 
@@ -561,6 +578,7 @@ class App:
             self._entry_focus_in()
             self.entry.insert(0, typed)
         self.ensure_on_screen(full=True)
+        self.anchor_card()
         self.remember_position()
         self.save_settings()
 
@@ -753,6 +771,7 @@ class App:
             if drag is None:  # the press opened the menu instead (control-click)
                 return
             if drag["moved"]:
+                self._card_moved = True
                 self.remember_position()
                 self.save_settings()
             elif on_click:
@@ -777,6 +796,7 @@ class App:
         if key == self.rendered:
             return
         self.rendered = key
+        self.render_strip()
         sk = self.skin
         self._row_widgets = {}
         self._pending_rows = {}
@@ -825,6 +845,8 @@ class App:
         self._list_height = height
         if before is not None and height > before and not self.minimized:
             self.ensure_on_screen(full=True)  # the list grew: don't run off the bottom
+        if not self._card_moved:
+            self.anchor_card()
 
     def render_rest(self) -> None:
         """``REST (n) ▸`` toggle and, when open, the Rest items in a scroll area."""
@@ -1204,6 +1226,225 @@ class App:
 
         self.worker.submit(lambda: file.update(full), done)
 
+    # ------------------------------------------------------------------ taskbar strip
+    #
+    # A small window over an empty part of a taskbar: next item, how many more, flashing. It
+    # replaces the tile, so "minimized" then means that the card itself is withdrawn.
+    # settings["taskbar"] is the monitor; while that taskbar doesn't exist (undocked, Explorer
+    # restarting) the normal tile / card is used.
+
+    def set_taskbar(self, key: str | None) -> None:
+        self.settings["taskbar"] = key
+        self.close_strip()
+        if key:
+            self.minimized = True
+            self.find_strip_bar()
+        self.save_settings()
+
+    def find_strip_bar(self) -> None:
+        key = self.settings.get("taskbar")
+        bar = next((b for b in taskbar.find() if b.key == key), None) if key else None
+        if bar and self.strip is None:
+            self.open_strip(bar)
+        elif bar:
+            self._bar = bar
+            self.place_strip()
+        elif self.strip:
+            self.close_strip()
+
+    def open_strip(self, bar: taskbar.Taskbar) -> None:
+        self._bar = bar
+        self.strip = strip = tk.Toplevel(self.root, bg=self.skin.paper)
+        strip.overrideredirect(True)
+        strip.attributes("-topmost", True)
+        self.place_strip()
+        self.fill_strip()
+        self.render_strip()
+        strip.update_idletasks()
+        self._strip_hwnd, self._strip_hidden = taskbar.prepare(strip.winfo_id()), False
+        self.show_card()
+
+    def close_strip(self) -> None:
+        if self.strip is None:
+            return
+        self.strip.destroy()
+        self.strip = self._bar = None
+        self.layout()
+        self.root.deiconify()
+        pos = self.saved_position(self._layout_key)
+        if pos:
+            self.root.geometry(f"+{pos[0]}+{pos[1]}")
+        self.ensure_on_screen(full=True)
+
+    def show_card(self) -> None:
+        """Strip mode: hide the card, or open it above the strip."""
+        if self.minimized:
+            self.root.withdraw()
+            return
+        self._card_moved = False
+        self.layout()
+        self.fit_items()
+        self.anchor_card()  # before it shows, so it doesn't flash up at its old place...
+        self.root.deiconify()
+        self.root.attributes("-topmost", True)
+        self.root.lift()
+        self.anchor_card()  # ...and after: re-creating the window can restore the old position
+
+    def anchor_card(self) -> None:
+        if not self.strip or self.minimized or self._drag:
+            return
+        self.root.update_idletasks()
+        r = self.strip_place()
+        x, y = r.right - self.root.winfo_reqwidth(), self._bar.rect.top - self.root.winfo_reqheight() - self.px(6)
+        self.root.geometry(f"+{max(self._bar.monitor.left, x)}+{max(self._bar.monitor.top, y)}")
+        self.root.update_idletasks()
+
+    def strip_place(self) -> monitors.Rect:
+        bar = self._bar
+        gap, width = self.settings.get("strip_gap"), self.settings.get("strip_width")
+        if isinstance(gap, int):
+            gap = self.px(gap)
+        else:
+            gap = bar.rect.right - bar.tray_left + self.px(6) if bar.tray_left else self.px(STRIP_GAP)
+        width = self.px(width if isinstance(width, int) else STRIP_WIDTH)
+        return taskbar.strip_rect(bar.rect, gap, width, self.px(4))
+
+    def place_strip(self) -> None:
+        r = self.strip_place()
+        self.strip.geometry(f"{r.width}x{r.height}+{r.left}+{r.top}")
+
+    def fill_strip(self) -> None:
+        """(Re)create the strip's widgets for the current skin."""
+        for w in self.strip.winfo_children():
+            w.destroy()
+        sk = self.skin
+        self.strip.configure(bg=sk.paper)
+        body = tk.Frame(self.strip, bg=sk.paper, highlightthickness=1, highlightbackground=sk.border)
+        body.pack(fill="both", expand=True)
+        body.pack_propagate(False)
+        edge = tk.Frame(body, bg=sk.paper, width=self.px(6), cursor="sb_h_double_arrow")
+        edge.pack(side="left", fill="y")
+        size = self.px(14)
+        self.strip_box = tk.Canvas(body, width=size, height=size, bg=sk.paper, highlightthickness=0, cursor="hand2")
+        self.strip_box.pack(side="left", padx=(self.px(4), self.px(8)))
+        self.strip_more = tk.Label(body, bg=sk.paper, fg=sk.muted, font=self.f_small, cursor="hand2")
+        self.strip_more.pack(side="right", padx=(0, self.px(6)))
+        self.strip_text = tk.Label(body, bg=sk.paper, cursor="hand2")
+        self.strip_text.pack(side="left")
+        self.strip_time = tk.Label(body, bg=sk.paper, font=self.f_small, cursor="hand2")
+        self.strip_time.pack(side="left", padx=self.px(4))
+        self.strip_next = tk.Label(body, bg=sk.paper, fg=sk.muted, font=self.f_tiny, cursor="hand2")
+        self.strip_next.pack(side="left", padx=self.px(6))
+        self.strip_item: TodoItem | None = None
+        self.strip_box.bind("<Button-1>", lambda e: self.strip_tick_item())
+        for w in (body, self.strip_more, self.strip_time, self.strip_text, self.strip_next):
+            self.strip_draggable(w, resize=False)
+        self.strip_draggable(edge, resize=True)
+        for w in (self.strip_box, edge, body, self.strip_more, self.strip_time, self.strip_text, self.strip_next):
+            self.bind_menu(w)
+        self.render_strip()
+
+    def strip_draggable(self, w: tk.Widget, resize: bool) -> None:
+        """Click = open / close the card; drag = move along the taskbar (left edge: width)."""
+
+        def press(e):
+            self._strip_drag = {"x": e.x_root, "r": self.strip_place(), "moved": False}
+
+        def motion(e):
+            st = self._strip_drag
+            if not st:
+                return
+            dx = e.x_root - st["x"]
+            if not st["moved"] and abs(dx) <= 4:
+                return
+            st["moved"] = True
+            if resize:
+                width = max(taskbar.MIN_WIDTH, st["r"].width - dx)
+                self.settings["strip_width"] = round(width / self.s)
+            # the right edge stays put while resizing, so pin it in both cases
+            right = st["r"].right + (0 if resize else dx)
+            self.settings["strip_gap"] = max(0, round((self._bar.rect.right - right) / self.s))
+            self.place_strip()
+            if resize:
+                self.render_strip()
+
+        def release(e):
+            st, self._strip_drag = self._strip_drag, None
+            if not st:
+                return
+            if st["moved"]:
+                self.anchor_card()
+                self.save_settings()
+            elif not resize:
+                self.toggle_minimized()
+
+        w.bind("<ButtonPress-1>", press)
+        w.bind("<B1-Motion>", motion)
+        w.bind("<ButtonRelease-1>", release)
+
+    def strip_tick_item(self) -> None:
+        if self.strip_item is not None:
+            self.on_item_click(self.strip_item, self.strip_box, self.strip_text)
+
+    def render_strip(self) -> None:
+        if not self.strip or not self.strip.winfo_children():
+            return
+        sk, now = self.skin, dt.datetime.now()
+        todo = [i for i in self.items if not (i.timed and i.timed.upcoming(now))]
+        self.strip_item = item = todo[0] if todo and not self.error else None
+        name, when, late = "", "", False
+        if self.error:
+            name = "to-do file problem"
+        elif item is None:
+            name = "all done for today" if self.loaded else "…"
+        elif item.timed:
+            name, late = item.timed.label, item.timed.overdue(now)
+            when = f"{'LATE' if late else 'by'} {model.short_time(item.timed.time)}"
+        else:
+            name = item.text
+        count = f"{len(todo)} left today" if item else ""
+        # Fit by measuring: the first item is shortened if it must be, the next ones are
+        # listed only while they fit whole.
+        room = self.strip_place().width - self.px(50) - self.f_small.measure(count) - self.f_small.measure(when) - self.px(18)
+        while len(name) > 2 and self.f_item.measure(name) > room:
+            name = name.rstrip("…")[:-1] + "…"
+        room -= self.f_item.measure(name) + self.px(20)
+        following = ""
+        for i in todo[1:]:
+            label = i.text
+            if i.timed:
+                label = f"{i.timed.label} {'LATE' if i.timed.overdue(now) else model.short_time(i.timed.time)}"
+            longer = f"{following} · {label}" if following else f"then {label}"
+            if self.f_tiny.measure(longer) > room:
+                break
+            following = longer
+        self.strip_text.configure(text=name, font=self.f_item, fg=sk.ink if item else sk.muted)
+        self.strip_time.configure(text=when, fg=sk.accent)
+        self.strip_next.configure(text=following)
+        self.strip_more.configure(text=count)
+        self.draw_box(self.strip_box, int(self.strip_box.cget("width")), checked=item is None and not self.error)
+
+    def strip_tick(self) -> None:
+        """Keep the strip over the taskbar, which comes to the front whenever it is clicked."""
+        try:
+            self._strip_ticks += 1
+            if self._strip_ticks % 20 == 1 and self.settings.get("taskbar") and not self._strip_drag:
+                before = self._bar
+                if not self._menu_open and not self.editing:
+                    self.find_strip_bar()  # moved, came back or went away
+                if self._bar and self._bar != before:
+                    self.anchor_card()
+            if self.strip and not self._menu_open:
+                state = taskbar.state(self._strip_hwnd, self._bar)
+                hide = state in ("fullscreen", "gone")
+                if hide != self._strip_hidden:
+                    self._strip_hidden = hide
+                    taskbar.show(self._strip_hwnd, not hide)
+                elif state == "below":
+                    taskbar.raise_over(self._strip_hwnd, self._bar)
+        finally:
+            self.root.after(STRIP_MS, self.strip_tick)
+
     # ------------------------------------------------------------------ overdue flashing
 
     def _overdue(self) -> list[TodoItem]:
@@ -1226,7 +1467,10 @@ class App:
                         w.configure(**{option: normal})
             elif self._overdue():
                 self._flash_saved = []
-                self._flash_on(self.tile if self.minimized else self.card)
+                if self.strip:
+                    self._flash_on(self.strip)
+                if not self.minimized or not self.strip:
+                    self._flash_on(self.tile if self.minimized else self.card)
         finally:
             self.root.after(FLASH_MS, self.flash)
 
@@ -1578,6 +1822,10 @@ class App:
 
     def toggle_minimized(self) -> None:
         self.minimized = not self.minimized
+        if self.strip:
+            self.show_card()
+            self.save_settings()
+            return
         self.layout()
         self.ensure_on_screen(full=True)  # e.g. restoring near the bottom edge
         self.remember_position()
@@ -1650,6 +1898,16 @@ class App:
                 label=s.label, value=s.key, variable=self._skin_var, command=lambda k=s.key: self.set_skin(k)
             )
         menu.add_cascade(label="Skins", menu=skins)
+        bars = taskbar.monitor_names(taskbar.find())
+        if bars:
+            places = tk.Menu(menu, tearoff=0)
+            self._bar_var = tk.StringVar(value=self.settings.get("taskbar") or "")
+            places.add_radiobutton(label="Off", value="", variable=self._bar_var, command=lambda: self.set_taskbar(None))
+            for label, bar in bars:
+                places.add_radiobutton(
+                    label=label, value=bar.key, variable=self._bar_var, command=lambda k=bar.key: self.set_taskbar(k)
+                )
+            menu.add_cascade(label="Show in taskbar", menu=places)
         menu.add_command(label="Automatic size", command=self.reset_size)
         menu.add_command(label="Reload now", command=self.load)
         menu.add_command(label=f"Open {self.file.path.name}", command=self.open_file)

@@ -35,11 +35,12 @@ with any behaviour change.
   ignored and left untouched. Spec: `docs/SCOPE.md` §12.
 
 - This is a fork (myreminder). Timed daily items `⏰ HH:MM 🔁 every day 📅 date ✅ date` live in Today:
-  see `docs/SCOPE.md` §16-22. File access only through `App.worker` / `App.edit`, never on the Tk thread.
+  see `docs/SCOPE.md` §16-23. File access only through `App.worker` / `App.edit`, never on the Tk thread.
 
 ## Code layout
 
 - `queryminder/worker.py` — background file-access thread.
+- `queryminder/taskbar.py` — finding Windows taskbars, z-order / full-screen checks for the strip.
 - `queryminder/model.py` — pure str→str parsing/editing. No I/O, no Tk. All
   file-format logic belongs here, with unit tests.
 - `queryminder/store.py` — encoding/newline-preserving I/O, atomic write,

@@ -115,6 +115,11 @@ Dependency direction: `ui → model, store, skins, settings, monitors, datepicke
 - **Size**: the Today list is a canvas (`items_canvas`) like Rest's; `fit_items()` sets its height from
   `list_h` or the content, capped by the monitor. The grip previews by resizing the canvases, and
   `set_size()` rebuilds the card on release. Settings `width` / `list_h` are in unscaled px.
+- **Taskbar strip** (`taskbar.py`, `App.strip*`): a `Toplevel` over the taskbar, since Windows 11 has no API
+  to be inside it. Clicking the taskbar puts it on top, so `strip_tick()` compares the z-order every
+  100 ms and puts the strip back right above it (measured: covered for about 70 ms). Not made an owned
+  window of the taskbar, which would tie Explorer's input to ours. With a strip, `minimized` means the
+  root window is withdrawn, and the card's own position is neither used nor saved.
 - **Position**: `positions` in settings maps `monitors.layout_key()` to x, y. Automatic moves are not saved.
 
 ## File handling (`store.py`)
