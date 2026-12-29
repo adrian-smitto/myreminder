@@ -1233,10 +1233,24 @@ class App:
     # settings["taskbar"] is the monitor; while that taskbar doesn't exist (undocked, Explorer
     # restarting) the normal tile / card is used.
 
-    def set_taskbar(self, key: str | None) -> None:
-        self.settings["taskbar"] = key
-        self.close_strip()
-        if key:
+    def display_mode(self) -> str:
+        """``card``, ``tile`` or the key of the monitor whose taskbar holds the strip."""
+        return self._bar.key if self.strip else "tile" if self.minimized else "card"
+
+    def set_display(self, mode: str) -> None:
+        """*Display as* menu; remembered on this computer."""
+        if mode in ("card", "tile"):
+            self.settings["taskbar"] = None
+            if self.strip:
+                self.minimized = mode == "tile"
+                self.close_strip()
+            elif self.minimized != (mode == "tile"):
+                self.toggle_minimized()
+        elif mode != self.display_mode():
+            if self.settings.get("strip_bar") not in (None, mode):
+                self.settings.pop("strip_gap", None)  # another taskbar: back to the default spot
+            self.settings["taskbar"] = self.settings["strip_bar"] = mode
+            self.close_strip()
             self.minimized = True
             self.find_strip_bar()
         self.save_settings()
@@ -1898,16 +1912,15 @@ class App:
                 label=s.label, value=s.key, variable=self._skin_var, command=lambda k=s.key: self.set_skin(k)
             )
         menu.add_cascade(label="Skins", menu=skins)
-        bars = taskbar.monitor_names(taskbar.find())
-        if bars:
-            places = tk.Menu(menu, tearoff=0)
-            self._bar_var = tk.StringVar(value=self.settings.get("taskbar") or "")
-            places.add_radiobutton(label="Off", value="", variable=self._bar_var, command=lambda: self.set_taskbar(None))
-            for label, bar in bars:
-                places.add_radiobutton(
-                    label=label, value=bar.key, variable=self._bar_var, command=lambda k=bar.key: self.set_taskbar(k)
-                )
-            menu.add_cascade(label="Show in taskbar", menu=places)
+        display = tk.Menu(menu, tearoff=0)
+        self._display_var = tk.StringVar(value=self.display_mode())
+        modes = [("Card", "card"), ("Small tile", "tile")]
+        modes += [(f"Taskbar strip: {label}", bar.key) for label, bar in taskbar.monitor_names(taskbar.find())]
+        for label, mode in modes:
+            display.add_radiobutton(
+                label=label, value=mode, variable=self._display_var, command=lambda m=mode: self.set_display(m)
+            )
+        menu.add_cascade(label="Display as", menu=display)
         menu.add_command(label="Automatic size", command=self.reset_size)
         menu.add_command(label="Reload now", command=self.load)
         menu.add_command(label=f"Open {self.file.path.name}", command=self.open_file)

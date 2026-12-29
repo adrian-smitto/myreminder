@@ -223,7 +223,8 @@ Where these differ from the text above, these win.
     with the list up to the height of the monitor. Items that don't fit scroll (a thin bar on the right
     shows it). Double-clicking the corner or right-click → *Automatic size* restores the default.
 
-23. **Taskbar strip** (Windows). Right-click → *Show in taskbar* → monitor (or *Off*). Replaces the tile:
+23. **Taskbar strip** (Windows). Right-click → *Display as* → *Card*, *Small tile* or *Taskbar strip: <monitor>*
+    (one entry per taskbar; remembered per computer). The strip replaces the tile:
     next item with checkbox and time, following items while they fit, "n left today". Clicking it opens
     the card right above it and closes it again. Flashes like the card. Movable along the taskbar and
     resizable at its left edge (remembered per computer). Hidden while a full-screen window covers that
