@@ -36,6 +36,7 @@ PLACEHOLDER = "add item…  e.g. exercise by 11am"
 FLASH_MS = 600  # overdue flashing: colour swap interval (keep well under 3 flashes per second)
 STRIP_MS = 100  # how often the taskbar strip checks that it is still on top
 STRIP_WIDTH, STRIP_GAP = 560, 110  # px; the gap leaves room for the clock
+COMPACT = "|compact"  # display mode suffix: the strip at half the width
 OFFLINE_AFTER = 4.0  # s without an answer from the file's disk / NAS
 REST_MAX_H = 200  # px before the Rest list scrolls
 DEFAULT_WIDTH, MIN_WIDTH, MIN_LIST_H = 300, 220, 30  # card width / Today list height, unscaled px
@@ -1234,8 +1235,11 @@ class App:
     # restarting) the normal tile / card is used.
 
     def display_mode(self) -> str:
-        """``card``, ``tile`` or the key of the monitor whose taskbar holds the strip."""
-        return self._bar.key if self.strip else "tile" if self.minimized else "card"
+        """``card``, ``tile`` or the key of the monitor whose taskbar holds the strip
+        (plus ``COMPACT``)."""
+        if self.strip:
+            return self._bar.key + (COMPACT if self.settings.get("strip_compact") else "")
+        return "tile" if self.minimized else "card"
 
     def set_display(self, mode: str) -> None:
         """*Display as* menu; remembered on this computer."""
@@ -1246,7 +1250,13 @@ class App:
                 self.close_strip()
             elif self.minimized != (mode == "tile"):
                 self.toggle_minimized()
-        elif mode != self.display_mode():
+        elif self.strip and mode.removesuffix(COMPACT) == self._bar.key:  # only the width changes
+            self.settings["strip_compact"] = mode.endswith(COMPACT)
+            self.place_strip()
+            self.render_strip()
+        else:
+            self.settings["strip_compact"] = mode.endswith(COMPACT)
+            mode = mode.removesuffix(COMPACT)
             if self.settings.get("strip_bar") not in (None, mode):
                 self.settings.pop("strip_gap", None)  # another taskbar: back to the default spot
             self.settings["taskbar"] = self.settings["strip_bar"] = mode
@@ -1316,12 +1326,15 @@ class App:
     def strip_place(self) -> monitors.Rect:
         bar = self._bar
         gap, width = self.settings.get("strip_gap"), self.settings.get("strip_width")
+        width = width if isinstance(width, int) else STRIP_WIDTH
+        if self.settings.get("strip_compact"):  # half the normal strip, unless it was resized itself
+            own = self.settings.get("strip_width_compact")
+            width = own if isinstance(own, int) else width // 2
         if isinstance(gap, int):
             gap = self.px(gap)
         else:
             gap = bar.rect.right - bar.tray_left + self.px(6) if bar.tray_left else self.px(STRIP_GAP)
-        width = self.px(width if isinstance(width, int) else STRIP_WIDTH)
-        return taskbar.strip_rect(bar.rect, gap, width, self.px(4))
+        return taskbar.strip_rect(bar.rect, gap, self.px(width), self.px(4))
 
     def place_strip(self) -> None:
         r = self.strip_place()
@@ -1374,7 +1387,8 @@ class App:
             st["moved"] = True
             if resize:
                 width = max(taskbar.MIN_WIDTH, st["r"].width - dx)
-                self.settings["strip_width"] = round(width / self.s)
+                key = "strip_width_compact" if self.settings.get("strip_compact") else "strip_width"
+                self.settings[key] = round(width / self.s)
             # the right edge stays put while resizing, so pin it in both cases
             right = st["r"].right + (0 if resize else dx)
             self.settings["strip_gap"] = max(0, round((self._bar.rect.right - right) / self.s))
@@ -1416,7 +1430,8 @@ class App:
             when = f"{'LATE' if late else 'by'} {model.short_time(item.timed.time)}"
         else:
             name = item.text
-        count = f"{len(todo)} left today" if item else ""
+        compact = self.settings.get("strip_compact")
+        count = f"{len(todo)} left{'' if compact else ' today'}" if item else ""
         # Fit by measuring: the first item is shortened if it must be, the next ones are
         # listed only while they fit whole.
         room = self.strip_place().width - self.px(50) - self.f_small.measure(count) - self.f_small.measure(when) - self.px(18)
@@ -1915,8 +1930,12 @@ class App:
         display = tk.Menu(menu, tearoff=0)
         self._display_var = tk.StringVar(value=self.display_mode())
         modes = [("Card", "card"), ("Small tile", "tile")]
-        modes += [(f"Taskbar strip: {label}", bar.key) for label, bar in taskbar.monitor_names(taskbar.find())]
-        for label, mode in modes:
+        bars = taskbar.monitor_names(taskbar.find())
+        modes += [(f"Taskbar: {label}", bar.key) for label, bar in bars]
+        modes += [(f"Compact taskbar: {label}", bar.key + COMPACT) for label, bar in bars]
+        for i, (label, mode) in enumerate(modes):
+            if i > 1 and (i - 2) % len(bars) == 0:
+                display.add_separator()
             display.add_radiobutton(
                 label=label, value=mode, variable=self._display_var, command=lambda m=mode: self.set_display(m)
             )

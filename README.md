@@ -7,8 +7,8 @@ A fork of [Queryminder](https://github.com/diegogarber/queryminder) by Diego Gar
 - **Nagging**: from the deadline on, the whole card (or the minimized tile) flashes until you mark the
   item done. There is no snooze, and a missed day stays overdue.
 - **Shared file**: several computers can use one `.md` file on a NAS.
-- **Choose how it's shown**: right-click → *Display as* → *Card*, *Small tile* or *Taskbar strip* on any of
-  your monitors. Remembered per computer.
+- **Choose how it's shown**: right-click → *Display as* → *Card*, *Small tile*, *Taskbar* or *Compact
+  taskbar* (half the width) on any of your monitors. Remembered per computer.
 - **Taskbar strip** (Windows): a slim strip over the empty
   part of that taskbar shows the next item, what follows and how many are left today, and flashes when
   something is late. Click its box to mark the item done, or the rest of it to open the card above it.
